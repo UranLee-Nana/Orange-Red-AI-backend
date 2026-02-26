@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls \"e:/橘/orange-red-bot/\"*.toml \"e:/橘/orange-red-bot/\"*.txt \"e:/橘/orange-red-bot/\"*.cfg)",
+      "Bash(pip install pydantic-settings structlog python-jose[cryptography] passlib[bcrypt] python-multipart sqlalchemy[asyncio] asyncpg httpx email-validator)",
+      "Bash(pip install pytest pytest-asyncio pytest-cov)",
+      "Bash(python -m pytest tests/test_health.py -v)",
+      "Bash(pip install aiomysql \"redis[hiredis]\")"
+    ]
+  }
+}
