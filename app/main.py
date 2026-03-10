@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.api.v1.router import api_v1_router
+from app.api.v1.endpoints.health import router as health_router
 from app.middleware.request_id import RequestIdMiddleware
 from app.middleware.logging import LoggingMiddleware
 from app.core.exceptions import register_exception_handlers
@@ -14,6 +15,8 @@ from app.core.exceptions import register_exception_handlers
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # startup
+    from app.services.document_service import document_service
+    document_service.load_documents()
     yield
     # shutdown
 
@@ -43,12 +46,8 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
 
     # routers
+    app.include_router(health_router)
     app.include_router(api_v1_router, prefix="/api/v1")
-
-    # health checks
-    @app.get("/healthz", tags=["Health"], summary="Liveness probe")
-    async def healthz() -> dict[str, str]:
-        return {"status": "ok"}
 
     return app
 

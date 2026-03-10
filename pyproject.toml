@@ -18,6 +18,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     "structlog>=25.1.0",
     "httpx>=0.28.0",
+    "oss2>=2.18.0",
 ]
 
 [project.optional-dependencies]

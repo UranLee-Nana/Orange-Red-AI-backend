@@ -8,7 +8,10 @@ class User(Base, TimestampMixin):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(128))
+    phone: Mapped[str] = mapped_column(String(20), unique=True, index=True)
+    wx_openid: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    wx_unionid: Mapped[str | None] = mapped_column(String(128), unique=True, index=True, nullable=True)
+    wx_session_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    nickname: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

@@ -5,7 +5,19 @@
       "Bash(pip install pydantic-settings structlog python-jose[cryptography] passlib[bcrypt] python-multipart sqlalchemy[asyncio] asyncpg httpx email-validator)",
       "Bash(pip install pytest pytest-asyncio pytest-cov)",
       "Bash(python -m pytest tests/test_health.py -v)",
-      "Bash(pip install aiomysql \"redis[hiredis]\")"
+      "Bash(pip install aiomysql \"redis[hiredis]\")",
+      "Bash(find /e/橘/orange-red-bot -type f -name *.py -o -name *.txt -o -name *.toml -o -name *.ini -o -name *.cfg -o -name *.yaml -o -name *.yml -o -name *.json -o -name .env* -o -name *.md)",
+      "Bash(find /e/橘/orange-red-bot -type d -not -path */.venv/* -not -path */.pytest_cache/* -not -path */__pycache__/* -not -path */.idea/* -not -path */.git/*)",
+      "Bash(alembic init:*)",
+      "WebFetch(domain:developers.weixin.qq.com)",
+      "Bash(pip list:*)",
+      "Bash(alembic revision:*)",
+      "Bash(alembic upgrade:*)",
+      "Bash(mysql -u root -proot -e \"DESC orange_red_bot.users;\")",
+      "Bash(uvicorn app.main:app --reload --host 0.0.0.0 --port 8000)",
+      "Bash(curl -s http://localhost:8000/healthz)",
+      "Bash(curl -s http://localhost:8000/openapi.json)",
+      "Bash(python -c \"import sys, json; data = json.load\\(sys.stdin\\); print\\(json.dumps\\(data[''''components''''][''''schemas''''][''''WxLoginRequest''''], indent=2, ensure_ascii=False\\)\\)\")"
     ]
   }
 }

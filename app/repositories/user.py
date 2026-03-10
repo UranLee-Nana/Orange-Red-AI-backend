@@ -11,13 +11,13 @@ class UserRepository:
     async def get_by_id(self, user_id: int) -> User | None:
         return await self.db.get(User, user_id)
 
-    async def get_by_email(self, email: str) -> User | None:
-        stmt = select(User).where(User.email == email)
+    async def get_by_phone(self, phone: str) -> User | None:
+        stmt = select(User).where(User.phone == phone)
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def get_by_username(self, username: str) -> User | None:
-        stmt = select(User).where(User.username == username)
+    async def get_by_openid(self, openid: str) -> User | None:
+        stmt = select(User).where(User.wx_openid == openid)
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 

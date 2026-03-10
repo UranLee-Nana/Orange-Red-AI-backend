@@ -1,15 +1,19 @@
 from collections.abc import AsyncGenerator
 
 from fastapi import Depends
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BusinessError
 from app.core.security import decode_access_token
+from app.db.redis import get_redis_client
 from app.db.session import get_async_session
+from app.models.user import User
+from app.repositories.user import UserRepository
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+bearer_scheme = HTTPBearer()
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -17,19 +21,33 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
-async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
-    """解析 JWT，返回用户信息。实际项目中应查库返回 User 模型。"""
+async def get_redis() -> Redis:
+    return await get_redis_client()
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User:
     try:
-        payload = decode_access_token(token)
+        payload = decode_access_token(credentials.credentials)
     except JWTError:
-        raise BusinessError(code="INVALID_TOKEN", message="Could not validate credentials", status_code=401)
-    sub: str | None = payload.get("sub")
-    if sub is None:
-        raise BusinessError(code="INVALID_TOKEN", message="Token missing subject", status_code=401)
-    return {"id": sub}
+        raise BusinessError(code="INVALID_TOKEN", message="无效的登录凭证", status_code=401)
+
+    user_id_str: str | None = payload.get("sub")
+    if user_id_str is None:
+        raise BusinessError(code="INVALID_TOKEN", message="Token 缺少用户标识", status_code=401)
+
+    repo = UserRepository(db)
+    user = await repo.get_by_id(int(user_id_str))
+    if user is None:
+        raise BusinessError(code="USER_NOT_FOUND", message="用户不存在", status_code=401)
+    if not user.is_active:
+        raise BusinessError(code="USER_DISABLED", message="用户已被禁用", status_code=403)
+
+    return user
 
 
-async def require_admin(current_user: dict = Depends(get_current_user)) -> dict:
-    """示例：要求管理员权限。实际项目中应检查用户角色。"""
+async def require_admin(current_user: User = Depends(get_current_user)) -> User:
     # TODO: 查库校验角色
     return current_user

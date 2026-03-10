@@ -189,6 +189,74 @@ Request → API(endpoints) → Service → Repository → DB
   - `/readyz` — 依赖就绪探针（DB / Redis 连通性）。
 - 配置超时、最大连接、worker 数量、日志级别。
 
+## 项目初始化
+
+### 1. 环境准备
+
+```bash
+# 创建虚拟环境
+python -m venv .venv
+
+# 激活虚拟环境（Windows）
+.venv\Scripts\activate
+
+# 激活虚拟环境（Linux/Mac）
+source .venv/bin/activate
+
+# 安装依赖
+pip install -e .
+```
+
+### 2. 配置环境变量
+
+```bash
+# 复制环境变量模板
+cp .env.example .env
+
+# 编辑 .env 文件，配置数据库和 Redis 连接
+```
+
+### 3. 创建数据库
+
+```bash
+# 连接 MySQL 创建数据库
+mysql -u root -p
+
+# 在 MySQL 中执行
+CREATE DATABASE orange_red_bot CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+### 4. 运行数据库迁移
+
+```bash
+# 查看当前迁移状态
+alembic current
+
+# 执行迁移（创建表结构）
+alembic upgrade head
+
+# 回滚迁移
+alembic downgrade -1
+
+# 自动生成新迁移（检测模型变更）
+alembic revision --autogenerate -m "描述"
+```
+
+### 5. 启动服务
+
+```bash
+# 开发模式（热重载）
+uvicorn app.main:app --reload
+
+# 访问 API 文档
+# Swagger UI: http://localhost:8000/docs
+# ReDoc: http://localhost:8000/redoc
+
+# 健康检查
+curl http://localhost:8000/healthz
+curl http://localhost:8000/readyz
+```
+
 ## 常用命令
 
 ```bash
@@ -206,8 +274,11 @@ ruff format .
 mypy app/
 
 # 数据库迁移
-alembic revision --autogenerate -m "description"
-alembic upgrade head
+alembic current                              # 查看当前版本
+alembic upgrade head                         # 升级到最新版本
+alembic downgrade -1                         # 回滚一个版本
+alembic revision --autogenerate -m "描述"    # 自动生成迁移
+alembic history                              # 查看迁移历史
 ```
 
 ## 禁止事项速查
