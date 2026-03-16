@@ -120,12 +120,24 @@ async def chat(
         raise HTTPException(status_code=404, detail="会话不存在或无权访问")
 
     try:
-        ai_response = await ai_service.chat(session_id, current_user.id, request.message)
+        result = await ai_service.chat(
+            session_id=session_id,
+            user_id=current_user.id,
+            user_message=request.message,
+            age=request.age,
+            image=request.image,
+            ext=request.ext,
+        )
         return ChatResponse(
             session_id=session_id,
-            user_message=request.message,
-            ai_response=ai_response,
+            user_message=result["user_message"],
+            ai_response=result["ai_response"],
+            status=result["status"],
+            required_fields=result["required_fields"],
+            optional_fields=result["optional_fields"],
         )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI 对话失败: {str(e)}")
 

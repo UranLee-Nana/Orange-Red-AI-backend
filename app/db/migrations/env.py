@@ -10,7 +10,7 @@ from alembic import context
 
 # 导入 Base 和所有模型
 from app.models.base import Base
-from app.models.user import User  # noqa: F401
+from app import models  # noqa: F401
 from app.core.config import settings
 
 # this is the Alembic Config object, which provides

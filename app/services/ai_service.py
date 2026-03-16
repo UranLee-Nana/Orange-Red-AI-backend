@@ -27,6 +27,9 @@ class AIService:
 3. 回答要准确、简洁、友好
 4. 支持多轮对话，可以结合上下文理解用户意图
 """
+    CONFIRMATION_PROMPT_PREFIX = "为了提供更精准的方案，请先完善以下关键信息："
+    REQUIRED_CONFIRMATION_FIELDS = ("age", "ext")
+    OPTIONAL_CONFIRMATION_FIELDS = ("image",)
 
     def __init__(self, redis: Redis, db: AsyncSession | None = None):
         self.redis = redis
@@ -53,7 +56,15 @@ class AIService:
         logger.info(f"创建对话会话: {session_id}, 用户: {user_id}")
         return session_id
 
-    async def chat(self, session_id: str, user_id: int, user_message: str) -> str:
+    async def chat(
+        self,
+        session_id: str,
+        user_id: int,
+        user_message: str | None = None,
+        age: int | str | None = None,
+        image: str | None = None,
+        ext: str | None = None,
+    ) -> dict[str, Any]:
         """
         处理用户消息（双写策略）
 
@@ -65,50 +76,80 @@ class AIService:
         Returns:
             AI 回复
         """
-        # 1. 加载历史对话（优先 Redis，降级 MySQL）
         history = await self._load_history(session_id)
+        has_pending_confirmation = self._has_pending_confirmation(history)
+        additional_info = self._normalize_additional_info(age, image, ext)
 
-        # 2. 检索相关文档
-        relevant_docs = document_service.search(user_message, top_k=3)
+        if additional_info is None or (user_message is not None and not has_pending_confirmation):
+            if not user_message:
+                raise ValueError("message 不能为空")
+
+            relevant_docs = document_service.search(user_message, top_k=3)
+            logger.info(f"首轮检索到 {len(relevant_docs)} 个相关文档")
+            initial_ai_response = await kimi_client.chat_completion(
+                self._build_initial_confirmation_messages(history, relevant_docs, user_message)
+            )
+            confirmation_message = self._merge_initial_response_and_confirmation(
+                initial_ai_response
+            )
+            await self._persist_messages(
+                session_id=session_id,
+                user_id=user_id,
+                history=history,
+                user_content=user_message,
+                assistant_content=confirmation_message,
+                title_source=user_message,
+            )
+            logger.info(f"会话 {session_id} 进入补充信息确认阶段，历史长度: {len(history)}")
+            return {
+                "user_message": user_message,
+                "ai_response": confirmation_message,
+                "status": "needs_confirmation",
+                "required_fields": list(self.REQUIRED_CONFIRMATION_FIELDS),
+                "optional_fields": list(self.OPTIONAL_CONFIRMATION_FIELDS),
+            }
+
+        base_message = user_message
+        if not base_message:
+            if not has_pending_confirmation:
+                raise ValueError("当前会话没有待补充的确认请求")
+            base_message = self._extract_pending_user_message(history)
+
+        search_query = self._build_search_query(base_message, additional_info["ext"])
+        relevant_docs = document_service.search(search_query, top_k=3)
         logger.info(f"检索到 {len(relevant_docs)} 个相关文档")
 
-        # 3. 构建 prompt
-        messages = self._build_messages(history, relevant_docs, user_message)
+        final_user_message = self._build_final_user_message(
+            original_message=base_message,
+            additional_info=additional_info,
+            include_original_message=not has_pending_confirmation,
+        )
+        ai_response = await kimi_client.chat_completion(
+            self._build_messages(history, relevant_docs, final_user_message)
+        )
 
-        # 4. 调用 Kimi API
-        ai_response = await kimi_client.chat_completion(messages)
-
-        # 5. 保存对话（双写：Redis + MySQL）
-        history.append({"role": "user", "content": user_message})
-        history.append({"role": "assistant", "content": ai_response})
-
-        # 限制历史长度（每轮 = user + assistant 2 条消息）
-        max_messages = self.history_limit * 2
-        if len(history) > max_messages:
-            history = history[-max_messages:]
-
-        # 保存到 Redis（热数据）
-        await self._save_history_to_redis(session_id, history)
-
-        # 保存到 MySQL（持久化）
-        if self.db:
-            repo = AISessionRepository(self.db)
-            await repo.add_message(session_id, "user", user_message)
-            await repo.add_message(session_id, "assistant", ai_response)
-
-            # 如果是第一条消息，更新标题
-            message_count = await repo.get_message_count(session_id)
-            if message_count == 2:  # 第一轮对话（user + assistant）
-                title = user_message[:20] + ("..." if len(user_message) > 20 else "")
-                await repo.update_session_title(session_id, title)
-            else:
-                await repo.update_session_timestamp(session_id)
-
-        # 更新 Redis 元数据
-        await self._update_redis_meta(session_id, user_id, user_message, len(history))
+        stored_user_message = (
+            self._format_additional_info(additional_info)
+            if has_pending_confirmation and user_message is None
+            else final_user_message
+        )
+        await self._persist_messages(
+            session_id=session_id,
+            user_id=user_id,
+            history=history,
+            user_content=stored_user_message,
+            assistant_content=ai_response,
+            title_source=base_message,
+        )
 
         logger.info(f"会话 {session_id} 完成对话，历史长度: {len(history)}")
-        return ai_response
+        return {
+            "user_message": stored_user_message,
+            "ai_response": ai_response,
+            "status": "completed",
+            "required_fields": [],
+            "optional_fields": [],
+        }
 
     async def get_user_sessions(
         self, user_id: int, page: int = 1, page_size: int = 20
@@ -370,3 +411,136 @@ class AIService:
         messages.append({"role": "user", "content": user_message})
 
         return messages
+
+    def _normalize_additional_info(
+        self,
+        age: int | str | None,
+        image: str | None,
+        ext: str | None,
+    ) -> dict[str, Any] | None:
+        if age is None and image is None and ext is None:
+            return None
+        if age is None or ext is None:
+            raise ValueError("补充信息必须包含 age 和 ext")
+        return {"age": age, "image": image, "ext": ext}
+
+    def _build_confirmation_message(self) -> str:
+        return (
+            f"{self.CONFIRMATION_PROMPT_PREFIX}\n"
+            "1. age：用户年龄\n"
+            "2. ext：额外补充描述\n"
+            "3. image：图片信息（可选，可传图片链接、文件地址或图片内容描述）\n"
+            '请按 JSON 形式继续提交，例如：{"age": 8, "ext": "想去亲子项目", "image": "https://example.com/demo.png"}'
+        )
+
+    def _merge_initial_response_and_confirmation(self, initial_ai_response: str) -> str:
+        initial_text = initial_ai_response.strip()
+        confirmation_text = self._build_confirmation_message()
+        if not initial_text:
+            return confirmation_text
+        return f"{initial_text}\n{confirmation_text}"
+
+    def _build_initial_confirmation_messages(
+        self,
+        history: list[dict[str, str]],
+        relevant_docs: list[Any],
+        user_message: str,
+    ) -> list[dict[str, str]]:
+        messages = []
+
+        system_content = (
+            f"{self.SYSTEM_PROMPT}\n\n"
+            "当前是首轮判断阶段。\n"
+            "请基于用户当前问题给出简短的初步分析或风险判断。\n"
+            "不要给出完整方案，不要索要字段信息，不要输出 JSON。\n"
+            "输出控制在 1-2 句，便于后续继续补充信息。"
+        )
+
+        if relevant_docs:
+            docs_text = "\n\n".join(
+                [
+                    f"【文档：{doc.title}】\n{doc.content[:1000]}"
+                    for doc in relevant_docs
+                ]
+            )
+            system_content += f"\n\n## 知识库内容\n{docs_text}"
+
+        messages.append({"role": "system", "content": system_content})
+        messages.extend(history)
+        messages.append({"role": "user", "content": user_message})
+        return messages
+
+    def _has_pending_confirmation(self, history: list[dict[str, str]]) -> bool:
+        if not history:
+            return False
+        last_message = history[-1]
+        return (
+            last_message["role"] == "assistant"
+            and self.CONFIRMATION_PROMPT_PREFIX in last_message["content"]
+        )
+
+    def _extract_pending_user_message(self, history: list[dict[str, str]]) -> str:
+        for message in reversed(history[:-1]):
+            if message["role"] == "user":
+                return message["content"]
+        raise ValueError("未找到待补充信息对应的原始问题")
+
+    def _build_search_query(self, original_message: str, ext: str) -> str:
+        return f"{original_message}\n{ext}"
+
+    def _build_final_user_message(
+        self,
+        original_message: str,
+        additional_info: dict[str, Any],
+        include_original_message: bool,
+    ) -> str:
+        lines: list[str] = []
+        if include_original_message:
+            lines.append(f"用户问题：{original_message}")
+        lines.append("补充信息：")
+        lines.append(f"age: {additional_info['age']}")
+        if additional_info["image"]:
+            lines.append(f"image: {additional_info['image']}")
+        lines.append(f"ext: {additional_info['ext']}")
+        lines.append("请结合以上信息给出最终答复。")
+        return "\n".join(lines)
+
+    def _format_additional_info(self, additional_info: dict[str, Any]) -> str:
+        lines = [f"age: {additional_info['age']}"]
+        if additional_info["image"]:
+            lines.append(f"image: {additional_info['image']}")
+        lines.append(f"ext: {additional_info['ext']}")
+        return "\n".join(lines)
+
+    def _trim_history(self, history: list[dict[str, str]]) -> list[dict[str, str]]:
+        max_messages = self.history_limit * 4
+        if len(history) > max_messages:
+            return history[-max_messages:]
+        return history
+
+    async def _persist_messages(
+        self,
+        session_id: str,
+        user_id: int,
+        history: list[dict[str, str]],
+        user_content: str,
+        assistant_content: str,
+        title_source: str,
+    ) -> None:
+        history.append({"role": "user", "content": user_content})
+        history.append({"role": "assistant", "content": assistant_content})
+        history[:] = self._trim_history(history)
+        await self._save_history_to_redis(session_id, history)
+
+        if self.db:
+            repo = AISessionRepository(self.db)
+            await repo.add_message(session_id, "user", user_content)
+            await repo.add_message(session_id, "assistant", assistant_content)
+            message_count = await repo.get_message_count(session_id)
+            if message_count == 2:
+                title = title_source[:20] + ("..." if len(title_source) > 20 else "")
+                await repo.update_session_title(session_id, title)
+            else:
+                await repo.update_session_timestamp(session_id)
+
+        await self._update_redis_meta(session_id, user_id, title_source, len(history))

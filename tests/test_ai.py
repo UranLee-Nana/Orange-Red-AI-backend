@@ -126,7 +126,7 @@ async def test_get_session_detail_not_found(auth_client: AsyncClient):
 @patch("app.utils.kimi_client.kimi_client.chat_completion")
 async def test_chat_success(mock_chat: AsyncMock, auth_client: AsyncClient, mock_kimi_response: str):
     """测试发送消息 - 成功"""
-    mock_chat.return_value = mock_kimi_response
+    mock_chat.side_effect = ["检测到当前问题可能与智慧游园功能咨询有关。", mock_kimi_response]
 
     # 创建会话
     resp = await auth_client.post("/api/v1/ai/sessions")
@@ -143,17 +143,35 @@ async def test_chat_success(mock_chat: AsyncMock, auth_client: AsyncClient, mock
 
     assert data["session_id"] == session_id
     assert data["user_message"] == "你好，请介绍一下智慧游园"
-    assert data["ai_response"] == mock_kimi_response
+    assert data["status"] == "needs_confirmation"
+    assert data["required_fields"] == ["age", "ext"]
+    assert data["optional_fields"] == ["image"]
+    assert data["ai_response"].startswith("检测到当前问题可能与智慧游园功能咨询有关。")
+    assert "为了提供更精准的方案，请先完善以下关键信息：" in data["ai_response"]
+    assert mock_chat.call_count == 1
 
-    # 验证 Kimi API 被调用
-    mock_chat.assert_called_once()
+    resp = await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"age": 8, "ext": "想了解亲子游园项目"}
+    )
+
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["session_id"] == session_id
+    assert data["user_message"] == "age: 8\next: 想了解亲子游园项目"
+    assert data["ai_response"] == mock_kimi_response
+    assert data["status"] == "completed"
+    assert data["required_fields"] == []
+    assert data["optional_fields"] == []
+    assert mock_chat.call_count == 2
 
 
 @pytest.mark.asyncio
 @patch("app.utils.kimi_client.kimi_client.chat_completion")
 async def test_chat_updates_title(mock_chat: AsyncMock, auth_client: AsyncClient, mock_kimi_response: str):
     """测试发送消息 - 自动更新标题"""
-    mock_chat.return_value = mock_kimi_response
+    mock_chat.return_value = "检测到这可能是标题相关的问题。"
 
     # 创建会话
     resp = await auth_client.post("/api/v1/ai/sessions")
@@ -178,7 +196,12 @@ async def test_chat_updates_title(mock_chat: AsyncMock, auth_client: AsyncClient
 @patch("app.utils.kimi_client.kimi_client.chat_completion")
 async def test_chat_multi_turn(mock_chat: AsyncMock, auth_client: AsyncClient, mock_kimi_response: str):
     """测试多轮对话"""
-    mock_chat.return_value = mock_kimi_response
+    mock_chat.side_effect = [
+        "检测到第一条消息可能需要进一步补充。",
+        mock_kimi_response,
+        "检测到第二条消息可能需要进一步补充。",
+        mock_kimi_response,
+    ]
 
     # 创建会话
     resp = await auth_client.post("/api/v1/ai/sessions")
@@ -189,32 +212,41 @@ async def test_chat_multi_turn(mock_chat: AsyncMock, auth_client: AsyncClient, m
         f"/api/v1/ai/sessions/{session_id}/chat",
         json={"message": "第一条消息"}
     )
+    await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"age": 8, "ext": "第一轮补充描述"}
+    )
 
     # 第二轮对话
     await auth_client.post(
         f"/api/v1/ai/sessions/{session_id}/chat",
         json={"message": "第二条消息"}
     )
-
-    # 第三轮对话
     await auth_client.post(
         f"/api/v1/ai/sessions/{session_id}/chat",
-        json={"message": "第三条消息"}
+        json={"age": 10, "ext": "第二轮补充描述"}
     )
 
     # 获取会话详情
     resp = await auth_client.get(f"/api/v1/ai/sessions/{session_id}")
     data = resp.json()
 
-    assert data["message_count"] == 6  # 3 轮 * 2 条（user + assistant）
-    assert len(data["messages"]) == 6
+    assert data["message_count"] == 8
+    assert len(data["messages"]) == 8
 
     # 验证消息顺序
     assert data["messages"][0]["role"] == "user"
     assert data["messages"][0]["content"] == "第一条消息"
     assert data["messages"][1]["role"] == "assistant"
+    assert data["messages"][1]["content"].startswith("检测到第一条消息可能需要进一步补充。")
+    assert "为了提供更精准的方案，请先完善以下关键信息：" in data["messages"][1]["content"]
     assert data["messages"][2]["role"] == "user"
-    assert data["messages"][2]["content"] == "第二条消息"
+    assert data["messages"][2]["content"] == "age: 8\next: 第一轮补充描述"
+    assert data["messages"][3]["role"] == "assistant"
+    assert data["messages"][3]["content"] == mock_kimi_response
+    assert data["messages"][4]["role"] == "user"
+    assert data["messages"][4]["content"] == "第二条消息"
+    assert mock_chat.call_count == 4
 
 
 @pytest.mark.asyncio
@@ -278,7 +310,7 @@ async def test_get_history_success(auth_client: AsyncClient):
 @patch("app.utils.kimi_client.kimi_client.chat_completion")
 async def test_get_history_with_messages(mock_chat: AsyncMock, auth_client: AsyncClient, mock_kimi_response: str):
     """测试获取对话历史 - 有消息"""
-    mock_chat.return_value = mock_kimi_response
+    mock_chat.side_effect = ["检测到测试消息需要补充信息。", mock_kimi_response]
 
     # 创建会话并发送消息
     resp = await auth_client.post("/api/v1/ai/sessions")
@@ -288,17 +320,26 @@ async def test_get_history_with_messages(mock_chat: AsyncMock, auth_client: Asyn
         f"/api/v1/ai/sessions/{session_id}/chat",
         json={"message": "测试消息"}
     )
+    await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"age": 9, "ext": "测试补充"}
+    )
 
     # 获取历史
     resp = await auth_client.get(f"/api/v1/ai/sessions/{session_id}/history")
     assert resp.status_code == 200
     data = resp.json()
 
-    assert len(data["messages"]) == 2
+    assert len(data["messages"]) == 4
     assert data["messages"][0]["role"] == "user"
     assert data["messages"][0]["content"] == "测试消息"
     assert data["messages"][1]["role"] == "assistant"
-    assert data["messages"][1]["content"] == mock_kimi_response
+    assert data["messages"][1]["content"].startswith("检测到测试消息需要补充信息。")
+    assert "为了提供更精准的方案，请先完善以下关键信息：" in data["messages"][1]["content"]
+    assert data["messages"][2]["role"] == "user"
+    assert data["messages"][2]["content"] == "age: 9\next: 测试补充"
+    assert data["messages"][3]["role"] == "assistant"
+    assert data["messages"][3]["content"] == mock_kimi_response
 
 
 @pytest.mark.asyncio
@@ -337,7 +378,7 @@ async def test_delete_session_not_found(auth_client: AsyncClient):
 @patch("app.utils.kimi_client.kimi_client.chat_completion")
 async def test_delete_session_with_messages(mock_chat: AsyncMock, auth_client: AsyncClient, mock_kimi_response: str):
     """测试删除会话 - 包含消息"""
-    mock_chat.return_value = mock_kimi_response
+    mock_chat.side_effect = ["检测到测试消息需要补充信息。", mock_kimi_response]
 
     # 创建会话并发送消息
     resp = await auth_client.post("/api/v1/ai/sessions")
@@ -346,6 +387,10 @@ async def test_delete_session_with_messages(mock_chat: AsyncMock, auth_client: A
     await auth_client.post(
         f"/api/v1/ai/sessions/{session_id}/chat",
         json={"message": "测试消息"}
+    )
+    await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"age": 7, "ext": "删除前补充"}
     )
 
     # 删除会话
@@ -381,7 +426,7 @@ async def test_session_isolation_between_users(auth_client: AsyncClient, test_us
 @patch("app.utils.kimi_client.kimi_client.chat_completion")
 async def test_chat_with_knowledge_base(mock_chat: AsyncMock, auth_client: AsyncClient, mock_kimi_response: str):
     """测试对话 - 使用知识库"""
-    mock_chat.return_value = mock_kimi_response
+    mock_chat.side_effect = ["检测到这是关于智慧游园功能的问题。", mock_kimi_response]
 
     # 创建会话
     resp = await auth_client.post("/api/v1/ai/sessions")
@@ -395,14 +440,53 @@ async def test_chat_with_knowledge_base(mock_chat: AsyncMock, auth_client: Async
 
     assert resp.status_code == 200
     data = resp.json()
+    assert data["status"] == "needs_confirmation"
+    assert data["ai_response"].startswith("检测到这是关于智慧游园功能的问题。")
+    assert "为了提供更精准的方案，请先完善以下关键信息：" in data["ai_response"]
+
+    resp = await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"age": 10, "ext": "想了解所有功能"}
+    )
+
+    assert resp.status_code == 200
+    data = resp.json()
     assert data["ai_response"] == mock_kimi_response
+    assert data["status"] == "completed"
 
     # 验证 Kimi API 被调用，且传入了 system prompt
-    mock_chat.assert_called_once()
-    call_args = mock_chat.call_args[0][0]  # 获取 messages 参数
+    assert mock_chat.call_count == 2
+    call_args = mock_chat.call_args_list[-1][0][0]
 
     # 验证包含 system prompt
     assert any(msg["role"] == "system" for msg in call_args)
 
     # 验证包含用户消息
-    assert any(msg["role"] == "user" and msg["content"] == "智慧游园有哪些功能？" for msg in call_args)
+    assert any(msg["role"] == "user" and "智慧游园有哪些功能？" in msg["content"] for msg in call_args)
+    assert any(msg["role"] == "user" and "age: 10" in msg["content"] for msg in call_args)
+
+
+@pytest.mark.asyncio
+async def test_chat_additional_info_without_confirmation(auth_client: AsyncClient):
+    resp = await auth_client.post("/api/v1/ai/sessions")
+    session_id = resp.json()["session_id"]
+
+    resp = await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"age": 8, "ext": "直接补充"}
+    )
+
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_chat_additional_info_missing_required_fields(auth_client: AsyncClient):
+    resp = await auth_client.post("/api/v1/ai/sessions")
+    session_id = resp.json()["session_id"]
+
+    resp = await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"age": 8}
+    )
+
+    assert resp.status_code == 422

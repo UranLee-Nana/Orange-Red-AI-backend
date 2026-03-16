@@ -1,6 +1,8 @@
 """AI 对话相关 Schema"""
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
 
 
 class SessionCreateOut(BaseModel):
@@ -12,7 +14,27 @@ class SessionCreateOut(BaseModel):
 class ChatRequest(BaseModel):
     """发送消息请求"""
 
-    message: str = Field(..., min_length=1, max_length=2000, description="用户消息")
+    message: str | None = Field(None, min_length=1, max_length=2000, description="用户消息")
+    age: int | str | None = Field(None, description="用户年龄")
+    image: str | None = Field(None, max_length=4000, description="图片信息")
+    ext: str | None = Field(None, min_length=1, max_length=2000, description="额外补充描述")
+
+    @model_validator(mode="after")
+    def validate_request(self) -> "ChatRequest":
+        has_message = self.message is not None
+        has_additional_info = (
+            self.age is not None
+            or self.image is not None
+            or self.ext is not None
+        )
+
+        if not has_message and not has_additional_info:
+            raise ValueError("message 和补充信息不能同时为空")
+
+        if has_additional_info and (self.age is None or self.ext is None):
+            raise ValueError("补充信息必须包含 age 和 ext")
+
+        return self
 
 
 class ChatResponse(BaseModel):
@@ -21,6 +43,9 @@ class ChatResponse(BaseModel):
     session_id: str = Field(..., description="会话 ID")
     user_message: str = Field(..., description="用户消息")
     ai_response: str = Field(..., description="AI 回复")
+    status: Literal["needs_confirmation", "completed"] = Field(..., description="对话状态")
+    required_fields: list[str] = Field(default_factory=list, description="必填补充字段")
+    optional_fields: list[str] = Field(default_factory=list, description="可选补充字段")
 
 
 class MessageItem(BaseModel):

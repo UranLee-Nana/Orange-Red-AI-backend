@@ -40,11 +40,7 @@ async def db_session() -> AsyncSession:  # type: ignore[misc]
     """创建测试数据库会话"""
     # 导入所有模型以确保表结构被注册
     from app.models.base import Base
-    from app.models.user import User  # noqa: F401
-    from app.models.smart_park import SmartPark  # noqa: F401
-    from app.models.park_favorite import ParkFavorite  # noqa: F401
-    from app.models.ai_session import AISession, AIMessage  # noqa: F401
-    from app.models.article import Article, ArticleLike, ArticleFavorite, ArticleComment  # noqa: F401
+    from app import models  # noqa: F401
 
     # 根据数据库类型配置连接参数
     connect_args = {}
