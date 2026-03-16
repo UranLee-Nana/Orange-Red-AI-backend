@@ -1,6 +1,6 @@
 """AI 对话会话 Repository"""
 
-from datetime import datetime
+from datetime import datetime, UTC
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -70,14 +70,14 @@ class AISessionRepository:
         session = await self.get_session_by_id(session_id)
         if session:
             session.title = title
-            session.updated_at = datetime.utcnow()
+            session.updated_at = datetime.now(UTC)
             await self.db.commit()
 
     async def update_session_timestamp(self, session_id: str) -> None:
         """更新会话时间戳"""
         session = await self.get_session_by_id(session_id)
         if session:
-            session.updated_at = datetime.utcnow()
+            session.updated_at = datetime.now(UTC)
             await self.db.commit()
 
     async def delete_session(self, session_id: str) -> None:
