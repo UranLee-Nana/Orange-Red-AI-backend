@@ -17,8 +17,12 @@ class KimiClient:
         self.max_tokens = settings.KIMI_MAX_TOKENS
         self.temperature = settings.KIMI_TEMPERATURE
 
-        if not self.api_key:
-            raise ValueError("KIMI_API_KEY 未配置")
+    def _refresh_settings(self) -> None:
+        self.api_key = settings.KIMI_API_KEY
+        self.api_base = settings.KIMI_API_BASE
+        self.model = settings.KIMI_MODEL
+        self.max_tokens = settings.KIMI_MAX_TOKENS
+        self.temperature = settings.KIMI_TEMPERATURE
 
     async def chat_completion(
         self,
@@ -37,6 +41,10 @@ class KimiClient:
         Returns:
             AI 回复内容
         """
+        self._refresh_settings()
+        if not self.api_key:
+            raise RuntimeError("KIMI_API_KEY 未配置")
+
         url = f"{self.api_base}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.api_key}",

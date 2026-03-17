@@ -11,7 +11,9 @@ from redis.asyncio import Redis
 
 
 # 测试数据库配置（优先使用 MySQL，fallback 到 SQLite）
-TEST_DB_TYPE = os.getenv("TEST_DB_TYPE", "mysql")  # 默认使用 mysql
+TEST_DB_TYPE = os.getenv("TEST_DB_TYPE")
+if TEST_DB_TYPE is None:
+    TEST_DB_TYPE = "mysql" if os.getenv("TEST_DATABASE_URL") else "sqlite"
 
 if TEST_DB_TYPE == "mysql":
     # MySQL 测试数据库

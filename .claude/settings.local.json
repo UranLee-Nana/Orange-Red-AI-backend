@@ -17,7 +17,23 @@
       "Bash(uvicorn app.main:app --reload --host 0.0.0.0 --port 8000)",
       "Bash(curl -s http://localhost:8000/healthz)",
       "Bash(curl -s http://localhost:8000/openapi.json)",
-      "Bash(python -c \"import sys, json; data = json.load\\(sys.stdin\\); print\\(json.dumps\\(data[''''components''''][''''schemas''''][''''WxLoginRequest''''], indent=2, ensure_ascii=False\\)\\)\")"
+      "Bash(python -c \"import sys, json; data = json.load\\(sys.stdin\\); print\\(json.dumps\\(data[''''components''''][''''schemas''''][''''WxLoginRequest''''], indent=2, ensure_ascii=False\\)\\)\")",
+      "Bash(pytest tests/test_smart_park.py -v)",
+      "Bash(pip install:*)",
+      "Bash(pytest tests/test_smart_park.py::test_get_park_list_success -v -s)",
+      "Bash(pytest tests/test_smart_park.py::test_get_park_list_success -v)",
+      "Bash(python -c \"from app.models.base import Base; from app.models.user import User; from app.models.smart_park import SmartPark; from app.models.park_favorite import ParkFavorite; print\\(''Models:'', Base.metadata.tables.keys\\(\\)\\)\")",
+      "Bash(pytest tests/test_smart_park.py -v --tb=short)",
+      "Bash(pytest tests/ -v --tb=short)",
+      "Bash(mysql -u root -p123456 -e \"DROP DATABASE IF EXISTS orange_red_bot_test; CREATE DATABASE orange_red_bot_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\")",
+      "Bash(pytest tests/test_ai.py -v)",
+      "Bash(redis-cli ping:*)",
+      "Bash(pytest tests/test_ai.py -v --tb=short)",
+      "Bash(alembic current:*)",
+      "Bash(python -c \":*)",
+      "Bash(pytest tests/test_article.py -v -s)",
+      "Bash(pytest tests/test_article.py::TestArticleAPI::test_create_comment -v -s)",
+      "Bash(pytest tests/test_article.py -v --tb=short)"
     ]
   }
 }

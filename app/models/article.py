@@ -49,8 +49,8 @@ class ArticleLike(Base):
     user: Mapped["User"] = relationship("User")
 
     __table_args__ = (
-        Index("idx_article_user", "article_id", "user_id", unique=True),
-        Index("idx_user_created", "user_id", "created_at"),
+        Index("idx_article_likes_article_user", "article_id", "user_id", unique=True),
+        Index("idx_article_likes_user_created", "user_id", "created_at"),
     )
 
 
@@ -68,8 +68,8 @@ class ArticleFavorite(Base):
     user: Mapped["User"] = relationship("User")
 
     __table_args__ = (
-        Index("idx_article_user", "article_id", "user_id", unique=True),
-        Index("idx_user_created", "user_id", "created_at"),
+        Index("idx_article_favorites_article_user", "article_id", "user_id", unique=True),
+        Index("idx_article_favorites_user_created", "user_id", "created_at"),
     )
 
 
