@@ -53,6 +53,7 @@ class MessageItem(BaseModel):
 
     role: str = Field(..., description="角色：user / assistant")
     content: str = Field(..., description="消息内容")
+    msg_type: str = Field(default="text", description="消息类型：text / confirmation_request / confirmation_reply")
 
 
 class HistoryResponse(BaseModel):

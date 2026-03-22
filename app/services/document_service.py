@@ -70,6 +70,7 @@ class DocumentService:
             word_count = defaultdict(int)
             for word in words:
                 word_count[word] += 1
+            for word in word_count:
                 self.word_doc_freq[word] += 1
             self.doc_word_count.append(dict(word_count))
 
@@ -119,15 +120,15 @@ class DocumentService:
                 if word in doc_word_count:
                     # TF: 词频 / 文档总词数
                     tf = doc_word_count[word] / sum(doc_word_count.values())
-                    # IDF: log(总文档数 / 包含该词的文档数)
-                    idf = math.log(total_docs / (self.word_doc_freq[word] + 1))
+                    # IDF: 加平滑保证始终为正，log((总文档数+1) / (包含该词的文档数+1)) + 1
+                    idf = math.log((total_docs + 1) / (self.word_doc_freq[word] + 1)) + 1
                     score += tf * idf
 
             scores.append((idx, score))
 
         # 按得分排序，返回 Top-K
         scores.sort(key=lambda x: x[1], reverse=True)
-        top_indices = [idx for idx, _ in scores[:top_k] if scores[idx][1] > 0]
+        top_indices = [idx for idx, score in scores[:top_k] if score > 0]
 
         return [self.documents[idx] for idx in top_indices]
 

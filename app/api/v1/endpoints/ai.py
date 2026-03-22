@@ -1,6 +1,9 @@
 """AI 对话接口"""
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +50,7 @@ async def create_session(
 async def get_sessions(
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(20, ge=1, le=100, description="每页数量"),
+    days: int | None = Query(None, ge=1, le=365, description="仅返回最近 N 天内有更新的会话，不传则返回全部"),
     redis: Redis = Depends(get_redis),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -54,7 +58,7 @@ async def get_sessions(
     """获取会话列表"""
     ai_service = AIService(redis, db)
     sessions, total = await ai_service.get_user_sessions(
-        current_user.id, page, page_size
+        current_user.id, page, page_size, days=days
     )
 
     items = [SessionItem(**session) for session in sessions]
@@ -86,7 +90,7 @@ async def get_session_detail(
     if not detail:
         raise HTTPException(status_code=404, detail="会话不存在或无权访问")
 
-    messages = [MessageItem(role=msg["role"], content=msg["content"]) for msg in detail["messages"]]
+    messages = [MessageItem(role=msg["role"], content=msg["content"], msg_type=msg.get("msg_type", "text")) for msg in detail["messages"]]
 
     return SessionDetailResponse(
         session_id=detail["session_id"],
@@ -142,6 +146,57 @@ async def chat(
         raise HTTPException(status_code=500, detail=f"AI 对话失败: {str(e)}")
 
 
+@router.post(
+    "/sessions/{session_id}/chat/stream",
+    summary="发送消息（流式）",
+    description="向指定会话发送消息，AI 通过 SSE 流式返回回复。"
+    "事件类型：metadata（元数据）、delta（内容片段）、suffix（确认提示后缀）、done（完成）、error（错误）",
+)
+async def chat_stream(
+    session_id: str,
+    request: ChatRequest,
+    redis: Redis = Depends(get_redis),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    """发送消息并通过 SSE 流式获取 AI 回复"""
+    ai_service = AIService(redis, db)
+
+    detail = await ai_service.get_session_detail(session_id, current_user.id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="会话不存在或无权访问")
+
+    async def event_generator():
+        try:
+            async for event in ai_service.chat_stream(
+                session_id=session_id,
+                user_id=current_user.id,
+                user_message=request.message,
+                age=request.age,
+                image=request.image,
+                ext=request.ext,
+            ):
+                yield event
+        except ValueError as e:
+            error_data = json.dumps({"error": str(e)}, ensure_ascii=False)
+            yield f"event: error\ndata: {error_data}\n\n"
+        except Exception as e:
+            error_data = json.dumps(
+                {"error": f"AI 对话失败: {str(e)}"}, ensure_ascii=False
+            )
+            yield f"event: error\ndata: {error_data}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.get(
     "/sessions/{session_id}/history",
     response_model=HistoryResponse,
@@ -161,7 +216,7 @@ async def get_history(
     if not detail:
         raise HTTPException(status_code=404, detail="会话不存在或无权访问")
 
-    messages = [MessageItem(role=msg["role"], content=msg["content"]) for msg in detail["messages"]]
+    messages = [MessageItem(role=msg["role"], content=msg["content"], msg_type=msg.get("msg_type", "text")) for msg in detail["messages"]]
 
     return HistoryResponse(session_id=session_id, messages=messages)
 

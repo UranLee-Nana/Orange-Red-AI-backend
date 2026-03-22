@@ -490,3 +490,149 @@ async def test_chat_additional_info_missing_required_fields(auth_client: AsyncCl
     )
 
     assert resp.status_code == 422
+
+
+# ==================== 流式接口测试 ====================
+
+
+def parse_sse_events(text: str) -> list[dict]:
+    """解析 SSE 响应文本为事件列表"""
+    import json as _json
+    events = []
+    current_event = {}
+    for line in text.split("\n"):
+        if line.startswith("event: "):
+            current_event["event"] = line[7:]
+        elif line.startswith("data: "):
+            current_event["data"] = _json.loads(line[6:])
+            events.append(current_event)
+            current_event = {}
+    return events
+
+
+async def _mock_stream_generator(*chunks):
+    """辅助：生成 mock 的异步迭代器"""
+    for chunk in chunks:
+        yield chunk
+
+
+@pytest.mark.asyncio
+@patch("app.utils.kimi_client.kimi_client.chat_completion_stream")
+async def test_chat_stream_needs_confirmation(
+    mock_stream: AsyncMock, auth_client: AsyncClient
+):
+    """测试流式发送消息 - needs_confirmation 流程"""
+    mock_stream.return_value = _mock_stream_generator("检测到", "裂果问题。")
+
+    resp = await auth_client.post("/api/v1/ai/sessions")
+    session_id = resp.json()["session_id"]
+
+    resp = await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat/stream",
+        json={"message": "橘小智，果裂了怎么办？"}
+    )
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+
+    events = parse_sse_events(resp.text)
+
+    # 验证事件顺序：metadata -> delta(s) -> suffix -> done
+    assert events[0]["event"] == "metadata"
+    assert events[0]["data"]["status"] == "needs_confirmation"
+    assert events[0]["data"]["session_id"] == session_id
+    assert events[0]["data"]["required_fields"] == ["age", "ext"]
+
+    delta_events = [e for e in events if e["event"] == "delta"]
+    assert len(delta_events) == 2
+    assert delta_events[0]["data"]["content"] == "检测到"
+    assert delta_events[1]["data"]["content"] == "裂果问题。"
+
+    suffix_events = [e for e in events if e["event"] == "suffix"]
+    assert len(suffix_events) == 1
+    assert "为了提供更精准的方案" in suffix_events[0]["data"]["content"]
+
+    done_events = [e for e in events if e["event"] == "done"]
+    assert len(done_events) == 1
+    assert done_events[0]["data"]["status"] == "needs_confirmation"
+
+
+@pytest.mark.asyncio
+@patch("app.utils.kimi_client.kimi_client.chat_completion_stream")
+@patch("app.utils.kimi_client.kimi_client.chat_completion")
+async def test_chat_stream_completed(
+    mock_chat: AsyncMock,
+    mock_stream: AsyncMock,
+    auth_client: AsyncClient,
+):
+    """测试流式发送消息 - completed 流程（先非流式首轮，再流式二轮）"""
+    mock_chat.return_value = "检测到初步问题。"
+    mock_stream.return_value = _mock_stream_generator("根据", "补充信息，", "建议你...")
+
+    resp = await auth_client.post("/api/v1/ai/sessions")
+    session_id = resp.json()["session_id"]
+
+    # 非流式首轮
+    await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"message": "果裂了怎么办？"}
+    )
+
+    # 流式二轮
+    resp = await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat/stream",
+        json={"age": 5, "ext": "温差大，雨水多"}
+    )
+
+    assert resp.status_code == 200
+    events = parse_sse_events(resp.text)
+
+    assert events[0]["event"] == "metadata"
+    assert events[0]["data"]["status"] == "completed"
+
+    delta_events = [e for e in events if e["event"] == "delta"]
+    assert len(delta_events) == 3
+    full_text = "".join(e["data"]["content"] for e in delta_events)
+    assert full_text == "根据补充信息，建议你..."
+
+    done_events = [e for e in events if e["event"] == "done"]
+    assert len(done_events) == 1
+    assert done_events[0]["data"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_session_not_found(auth_client: AsyncClient):
+    """测试流式发送消息 - 会话不存在"""
+    resp = await auth_client.post(
+        "/api/v1/ai/sessions/non-existent-id/chat/stream",
+        json={"message": "测试"}
+    )
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+@patch("app.utils.kimi_client.kimi_client.chat_completion_stream")
+async def test_chat_stream_persists_messages(
+    mock_stream: AsyncMock, auth_client: AsyncClient
+):
+    """测试流式对话后消息被正确持久化"""
+    mock_stream.return_value = _mock_stream_generator("流式", "回复内容")
+
+    resp = await auth_client.post("/api/v1/ai/sessions")
+    session_id = resp.json()["session_id"]
+
+    await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat/stream",
+        json={"message": "测试持久化"}
+    )
+
+    # 验证消息已持久化
+    resp = await auth_client.get(f"/api/v1/ai/sessions/{session_id}/history")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert len(data["messages"]) == 2
+    assert data["messages"][0]["role"] == "user"
+    assert data["messages"][0]["content"] == "测试持久化"
+    assert data["messages"][1]["role"] == "assistant"
+    assert "流式回复内容" in data["messages"][1]["content"]

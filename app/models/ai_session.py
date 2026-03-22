@@ -2,6 +2,7 @@
 
 from sqlalchemy import String, Integer, ForeignKey, Text, Enum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from typing import Optional
 
 from app.models.base import Base, TimestampMixin
 
@@ -42,6 +43,12 @@ class AIMessage(Base, TimestampMixin):
         comment="角色：user / assistant",
     )
     content: Mapped[str] = mapped_column(Text, comment="消息内容")
+    msg_type: Mapped[Optional[str]] = mapped_column(
+        Enum("text", "confirmation_request", "confirmation_reply", name="message_type"),
+        nullable=True,
+        default="text",
+        comment="消息类型：text / confirmation_request / confirmation_reply",
+    )
 
     # 关联关系
     session: Mapped["AISession"] = relationship("AISession", back_populates="messages")

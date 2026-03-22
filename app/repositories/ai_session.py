@@ -1,7 +1,7 @@
 """AI 对话会话 Repository"""
 
-from datetime import datetime, UTC
-from sqlalchemy import select, func
+from datetime import datetime
+from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -43,11 +43,16 @@ class AISessionRepository:
         return result.scalar_one_or_none()
 
     async def get_user_sessions(
-        self, user_id: int, page: int = 1, page_size: int = 20
+        self, user_id: int, page: int = 1, page_size: int = 20,
+        since: datetime | None = None,
     ) -> tuple[list[AISession], int]:
-        """获取用户的会话列表（分页）"""
+        """获取用户的会话列表（分页，可按时间过滤）"""
+        base_cond = AISession.user_id == user_id
+        if since:
+            base_cond = and_(base_cond, AISession.updated_at >= since)
+
         # 查询总数
-        count_stmt = select(func.count()).select_from(AISession).where(AISession.user_id == user_id)
+        count_stmt = select(func.count()).select_from(AISession).where(base_cond)
         total_result = await self.db.execute(count_stmt)
         total = total_result.scalar_one()
 
@@ -55,7 +60,7 @@ class AISessionRepository:
         offset = (page - 1) * page_size
         stmt = (
             select(AISession)
-            .where(AISession.user_id == user_id)
+            .where(base_cond)
             .order_by(AISession.updated_at.desc())
             .offset(offset)
             .limit(page_size)
@@ -70,14 +75,14 @@ class AISessionRepository:
         session = await self.get_session_by_id(session_id)
         if session:
             session.title = title
-            session.updated_at = datetime.now(UTC)
+            session.updated_at = datetime.now()
             await self.db.commit()
 
     async def update_session_timestamp(self, session_id: str) -> None:
         """更新会话时间戳"""
         session = await self.get_session_by_id(session_id)
         if session:
-            session.updated_at = datetime.now(UTC)
+            session.updated_at = datetime.now()
             await self.db.commit()
 
     async def delete_session(self, session_id: str) -> None:
@@ -87,12 +92,13 @@ class AISessionRepository:
             await self.db.delete(session)
             await self.db.commit()
 
-    async def add_message(self, session_id: str, role: str, content: str) -> AIMessage:
+    async def add_message(self, session_id: str, role: str, content: str, msg_type: str = "text") -> AIMessage:
         """添加消息"""
         message = AIMessage(
             session_id=session_id,
             role=role,
             content=content,
+            msg_type=msg_type,
         )
         self.db.add(message)
         await self.db.commit()

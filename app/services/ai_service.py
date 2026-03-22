@@ -2,7 +2,8 @@
 
 import json
 import uuid
-from typing import Any
+from datetime import datetime, timedelta, UTC
+from typing import Any, AsyncIterator
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -99,6 +100,8 @@ class AIService:
                 user_content=user_message,
                 assistant_content=confirmation_message,
                 title_source=user_message,
+                user_msg_type="text",
+                assistant_msg_type="confirmation_request",
             )
             logger.info(f"会话 {session_id} 进入补充信息确认阶段，历史长度: {len(history)}")
             return {
@@ -140,6 +143,8 @@ class AIService:
             user_content=stored_user_message,
             assistant_content=ai_response,
             title_source=base_message,
+            user_msg_type="confirmation_reply" if (has_pending_confirmation and user_message is None) else "text",
+            assistant_msg_type="text",
         )
 
         logger.info(f"会话 {session_id} 完成对话，历史长度: {len(history)}")
@@ -151,8 +156,133 @@ class AIService:
             "optional_fields": [],
         }
 
+    async def chat_stream(
+        self,
+        session_id: str,
+        user_id: int,
+        user_message: str | None = None,
+        age: int | str | None = None,
+        image: str | None = None,
+        ext: str | None = None,
+    ) -> AsyncIterator[str]:
+        """
+        处理用户消息（流式版本，通过 SSE 逐块返回）
+
+        Yields:
+            SSE 格式的事件字符串，包含 event: metadata / delta / suffix / done / error
+        """
+        history = await self._load_history(session_id)
+        has_pending_confirmation = self._has_pending_confirmation(history)
+        additional_info = self._normalize_additional_info(age, image, ext)
+
+        if additional_info is None or (user_message is not None and not has_pending_confirmation):
+            # ---- needs_confirmation 流程：流式输出初步分析 + 追加确认字段 ----
+            if not user_message:
+                raise ValueError("message 不能为空")
+
+            relevant_docs = document_service.search(user_message, top_k=3)
+            logger.info(f"首轮检索到 {len(relevant_docs)} 个相关文档")
+
+            # 发送元数据事件
+            meta = {
+                "session_id": session_id,
+                "user_message": user_message,
+                "status": "needs_confirmation",
+                "required_fields": list(self.REQUIRED_CONFIRMATION_FIELDS),
+                "optional_fields": list(self.OPTIONAL_CONFIRMATION_FIELDS),
+            }
+            yield f"event: metadata\ndata: {json.dumps(meta, ensure_ascii=False)}\n\n"
+
+            # 流式输出 Kimi 初步分析
+            collected_content: list[str] = []
+            messages = self._build_initial_confirmation_messages(history, relevant_docs, user_message)
+            async for chunk in kimi_client.chat_completion_stream(messages):
+                collected_content.append(chunk)
+                yield f"event: delta\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+
+            initial_ai_response = "".join(collected_content)
+
+            # 追加确认提示（作为 suffix 事件发送）
+            confirmation_text = "\n" + self._build_confirmation_message()
+            yield f"event: suffix\ndata: {json.dumps({'content': confirmation_text}, ensure_ascii=False)}\n\n"
+
+            confirmation_message = self._merge_initial_response_and_confirmation(initial_ai_response)
+
+            # 持久化
+            await self._persist_messages(
+                session_id=session_id,
+                user_id=user_id,
+                history=history,
+                user_content=user_message,
+                assistant_content=confirmation_message,
+                title_source=user_message,
+                user_msg_type="text",
+                assistant_msg_type="confirmation_request",
+            )
+
+            yield f"event: done\ndata: {json.dumps({'status': 'needs_confirmation'}, ensure_ascii=False)}\n\n"
+            return
+
+        # ---- completed 流程：流式输出最终回答 ----
+        base_message = user_message
+        if not base_message:
+            if not has_pending_confirmation:
+                raise ValueError("当前会话没有待补充的确认请求")
+            base_message = self._extract_pending_user_message(history)
+
+        search_query = self._build_search_query(base_message, additional_info["ext"])
+        relevant_docs = document_service.search(search_query, top_k=3)
+        logger.info(f"检索到 {len(relevant_docs)} 个相关文档")
+
+        final_user_message = self._build_final_user_message(
+            original_message=base_message,
+            additional_info=additional_info,
+            include_original_message=not has_pending_confirmation,
+        )
+
+        stored_user_message = (
+            self._format_additional_info(additional_info)
+            if has_pending_confirmation and user_message is None
+            else final_user_message
+        )
+
+        # 发送元数据事件
+        meta = {
+            "session_id": session_id,
+            "user_message": stored_user_message,
+            "status": "completed",
+            "required_fields": [],
+            "optional_fields": [],
+        }
+        yield f"event: metadata\ndata: {json.dumps(meta, ensure_ascii=False)}\n\n"
+
+        # 流式输出 Kimi 回复
+        collected_content: list[str] = []
+        messages = self._build_messages(history, relevant_docs, final_user_message)
+        async for chunk in kimi_client.chat_completion_stream(messages):
+            collected_content.append(chunk)
+            yield f"event: delta\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+
+        ai_response = "".join(collected_content)
+
+        # 持久化
+        await self._persist_messages(
+            session_id=session_id,
+            user_id=user_id,
+            history=history,
+            user_content=stored_user_message,
+            assistant_content=ai_response,
+            title_source=base_message,
+            user_msg_type="confirmation_reply" if (has_pending_confirmation and user_message is None) else "text",
+            assistant_msg_type="text",
+        )
+
+        logger.info(f"会话 {session_id} 流式对话完成，历史长度: {len(history)}")
+        yield f"event: done\ndata: {json.dumps({'status': 'completed'}, ensure_ascii=False)}\n\n"
+
     async def get_user_sessions(
-        self, user_id: int, page: int = 1, page_size: int = 20
+        self, user_id: int, page: int = 1, page_size: int = 20,
+        days: int | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         获取用户的会话列表（优先 MySQL，降级 Redis）
@@ -161,14 +291,17 @@ class AIService:
             user_id: 用户 ID
             page: 页码
             page_size: 每页数量
+            days: 仅返回最近 N 天内有更新的会话，None 表示不限
 
         Returns:
             (会话列表, 总数)
         """
+        since = datetime.now(UTC) - timedelta(days=days) if days else None
+
         # 优先从 MySQL 读取（持久化数据）
         if self.db:
             repo = AISessionRepository(self.db)
-            sessions_orm, total = await repo.get_user_sessions(user_id, page, page_size)
+            sessions_orm, total = await repo.get_user_sessions(user_id, page, page_size, since=since)
 
             sessions = []
             for session in sessions_orm:
@@ -206,7 +339,7 @@ class AIService:
                 return None
 
             messages = [
-                {"role": msg.role, "content": msg.content}
+                {"role": msg.role, "content": msg.content, "msg_type": msg.msg_type or "text"}
                 for msg in session.messages
             ]
 
@@ -526,6 +659,8 @@ class AIService:
         user_content: str,
         assistant_content: str,
         title_source: str,
+        user_msg_type: str = "text",
+        assistant_msg_type: str = "text",
     ) -> None:
         history.append({"role": "user", "content": user_content})
         history.append({"role": "assistant", "content": assistant_content})
@@ -534,8 +669,8 @@ class AIService:
 
         if self.db:
             repo = AISessionRepository(self.db)
-            await repo.add_message(session_id, "user", user_content)
-            await repo.add_message(session_id, "assistant", assistant_content)
+            await repo.add_message(session_id, "user", user_content, msg_type=user_msg_type)
+            await repo.add_message(session_id, "assistant", assistant_content, msg_type=assistant_msg_type)
             message_count = await repo.get_message_count(session_id)
             if message_count == 2:
                 title = title_source[:20] + ("..." if len(title_source) > 20 else "")

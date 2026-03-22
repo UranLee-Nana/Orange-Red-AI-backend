@@ -20,3 +20,5 @@ class User(Base, TimestampMixin):
     articles: Mapped[list["Article"]] = relationship("Article", back_populates="author")
     # 食谱关系
     recipes: Mapped[list["Recipe"]] = relationship("Recipe", back_populates="author")
+    # 展厅动态关系
+    exhibitions: Mapped[list["Exhibition"]] = relationship("Exhibition", back_populates="author")

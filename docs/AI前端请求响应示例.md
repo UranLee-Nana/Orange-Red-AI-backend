@@ -261,7 +261,134 @@ const secondData = await secondRes.json()
 
 ---
 
-# 8. 给前端的接入建议
+# 8. 流式接口（SSE）
+
+> 推荐使用流式接口，用户体验更好，AI 回复会逐字显示。
+
+## 接口地址
+
+```http
+POST /api/v1/ai/sessions/{session_id}/chat/stream
+Authorization: Bearer {token}
+Content-Type: application/json
+```
+
+请求体与非流式 `/chat` 接口完全一致。
+
+## SSE 事件类型
+
+| 事件名 | 说明 | data 格式 |
+|--------|------|----------|
+| `metadata` | 元数据，流开始时发送 | `{"session_id", "user_message", "status", "required_fields", "optional_fields"}` |
+| `delta` | AI 回复内容片段 | `{"content": "片段文本"}` |
+| `suffix` | 确认提示后缀（仅 needs_confirmation 时） | `{"content": "确认提示文本"}` |
+| `done` | 流结束 | `{"status": "needs_confirmation" \| "completed"}` |
+| `error` | 错误 | `{"error": "错误信息"}` |
+
+## 首轮对话（流式）响应示例
+
+```text
+event: metadata
+data: {"session_id":"550e8400-...","user_message":"橘小智，我这批果裂得厉害","status":"needs_confirmation","required_fields":["age","ext"],"optional_fields":["image"]}
+
+event: delta
+data: {"content":"检测到"}
+
+event: delta
+data: {"content":"您的树木"}
+
+event: delta
+data: {"content":"可能存在裂口问题。"}
+
+event: suffix
+data: {"content":"\n为了提供更精准的方案，请先完善以下关键信息：\n1. age：用户年龄\n2. ext：额外补充描述\n3. image：图片信息（可选）\n请按 JSON 形式继续提交"}
+
+event: done
+data: {"status":"needs_confirmation"}
+```
+
+## 二轮补充信息（流式）响应示例
+
+```text
+event: metadata
+data: {"session_id":"550e8400-...","user_message":"age: 5\next: 最近昼夜温差大","status":"completed","required_fields":[],"optional_fields":[]}
+
+event: delta
+data: {"content":"根据你"}
+
+event: delta
+data: {"content":"补充的信息，"}
+
+event: delta
+data: {"content":"裂果更可能与近期降雨波动有关..."}
+
+event: done
+data: {"status":"completed"}
+```
+
+## 前端接入示例（fetch + ReadableStream）
+
+```ts
+async function chatStream(sessionId: string, body: ChatRequest) {
+  const response = await fetch(`/api/v1/ai/sessions/${sessionId}/chat/stream`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  })
+
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split("\n")
+    buffer = lines.pop() || ""
+
+    let eventName = ""
+    for (const line of lines) {
+      if (line.startsWith("event: ")) {
+        eventName = line.slice(7)
+      } else if (line.startsWith("data: ")) {
+        const data = JSON.parse(line.slice(6))
+        switch (eventName) {
+          case "metadata":
+            // 初始化元数据：data.status, data.required_fields 等
+            break
+          case "delta":
+            // 追加显示 AI 回复片段：data.content
+            appendToDisplay(data.content)
+            break
+          case "suffix":
+            // 追加确认提示文本：data.content
+            appendToDisplay(data.content)
+            break
+          case "done":
+            // 流结束，data.status 为最终状态
+            if (data.status === "needs_confirmation") {
+              showConfirmationForm()
+            }
+            break
+          case "error":
+            // 错误处理：data.error
+            showError(data.error)
+            break
+        }
+      }
+    }
+  }
+}
+```
+
+---
+
+# 9. 给前端的接入建议
 
 - **首轮只传 `message`**
 - **当返回 `needs_confirmation` 时，再弹出补充表单**
@@ -273,7 +400,7 @@ const secondData = await secondRes.json()
 
 ---
 
-# 9. 一个你可能还想顺手优化的点
+# 10. 一个你可能还想顺手优化的点
 
 现在后端字段名还是：
 
