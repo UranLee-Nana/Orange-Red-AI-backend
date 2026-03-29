@@ -1,7 +1,15 @@
-from sqlalchemy import String, Boolean
+from enum import StrEnum
+
+from sqlalchemy import Boolean, Enum, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
+
+
+class UserRole(StrEnum):
+    FARMER = "farmer"
+    TOURIST = "tourist"
+    ADMIN = "admin"
 
 
 class User(Base, TimestampMixin):
@@ -14,6 +22,12 @@ class User(Base, TimestampMixin):
     wx_session_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     nickname: Mapped[str | None] = mapped_column(String(64), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    role: Mapped[UserRole] = mapped_column(
+        Enum(UserRole, values_callable=lambda roles: [role.value for role in roles], name="user_role"),
+        default=UserRole.TOURIST,
+        server_default=UserRole.TOURIST.value,
+        nullable=False,
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     # 文章关系

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 
 from app.core.config import settings
 from app.core.security import create_access_token
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.zone import Zone, ZoneTodo
 
 
@@ -28,6 +28,7 @@ async def seed():
             wx_openid="test_openid_seed_001",
             nickname="果园管理员",
             avatar_url="https://example.com/avatar.jpg",
+            role=UserRole.ADMIN,
             is_active=True,
         )
         db.add(user)

@@ -1,5 +1,7 @@
 from pydantic import BaseModel, ConfigDict
 
+from app.models.user import UserRole
+
 
 class UserUpdate(BaseModel):
     nickname: str | None = None
@@ -13,6 +15,7 @@ class UserOut(BaseModel):
     phone: str
     nickname: str | None = None
     avatar_url: str | None = None
+    role: UserRole
 
 
 class UserDetailOut(UserOut):

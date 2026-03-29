@@ -10,7 +10,7 @@ from app.core.exceptions import BusinessError
 from app.core.security import decode_access_token
 from app.db.redis import get_redis_client
 from app.db.session import get_async_session
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.repositories.user import UserRepository
 
 bearer_scheme = HTTPBearer()
@@ -49,5 +49,6 @@ async def get_current_user(
 
 
 async def require_admin(current_user: User = Depends(get_current_user)) -> User:
-    # TODO: 查库校验角色
+    if current_user.role != UserRole.ADMIN:
+        raise BusinessError(code="ADMIN_REQUIRED", message="需要管理员权限", status_code=403)
     return current_user

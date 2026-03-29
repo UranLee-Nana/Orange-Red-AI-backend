@@ -21,6 +21,14 @@ class UserRepository:
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def update(self, user: User, **kwargs: object) -> User:
+        for key, value in kwargs.items():
+            if value is not None and hasattr(user, key):
+                setattr(user, key, value)
+        await self.db.commit()
+        await self.db.refresh(user)
+        return user
+
     async def create(self, user: User) -> User:
         self.db.add(user)
         await self.db.commit()

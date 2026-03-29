@@ -115,13 +115,14 @@ async def client(db_session: AsyncSession, redis_client: Redis) -> AsyncClient: 
 @pytest.fixture
 async def test_user(db_session: AsyncSession):
     """创建测试用户"""
-    from app.models.user import User
+    from app.models.user import User, UserRole
 
     user = User(
         phone="13800138000",
         wx_openid="test_openid_123",
         nickname="测试用户",
         avatar_url="https://example.com/avatar.jpg",
+        role=UserRole.TOURIST,
         is_active=True,
     )
     db_session.add(user)

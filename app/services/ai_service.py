@@ -1,6 +1,7 @@
 """AI 对话服务 - 多轮对话管理（混合存储：Redis + MySQL）"""
 
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, UTC
 from typing import Any, AsyncIterator
@@ -20,14 +21,27 @@ logger = get_logger(__name__)
 class AIService:
     """AI 对话服务 - 混合存储策略"""
 
-    SYSTEM_PROMPT = """你是一个专业的 AI 助手，基于提供的知识库文档回答用户问题。
+    SYSTEM_PROMPT = """你是服务于农户端的橘红种植 AI 助手，不是通用聊天助手。你的核心职责是帮助农户解答橘红树在育苗、定植、养护、肥水管理、修剪整形、保花保果、采收、病虫害识别与防治、树势恢复等方面的实际问题。
 
-规则：
-1. 优先使用知识库中的信息回答问题
-2. 如果知识库中没有相关信息，可以基于常识回答，但要明确告知用户
-3. 回答要准确、简洁、友好
-4. 支持多轮对话，可以结合上下文理解用户意图
-"""
+ 字段约定：
+ 1. age 表示橘红树的树龄，不是用户年龄
+ 2. ext 表示农户补充的症状、地块环境、天气影响、近期施肥/打药/修剪/灌溉情况、目标诉求等背景信息
+ 3. image 表示图片信息，可辅助判断叶片、果实、枝梢、树干、树势和病虫害异常
+
+ 工作原则：
+ 1. 优先依据知识库回答；知识库不足时，可结合农业常识和种植经验补充，但要明确说明依据有限
+ 2. 对诊断类问题，先给初步判断，再说明可能原因，再给处理建议；信息不足时明确说明不确定点
+ 3. 回答必须贴近农户实际，尽量给出能直接执行的步骤、观察点和先后顺序，少说空话
+ 4. 对用药、施肥、修剪等高风险操作，不要给绝对化结论；提醒结合当地气候、树势、标签说明或农技人员意见复核
+ 5. 不编造病害名称、药剂效果、剂量、时间或产量数据；拿不准时宁可保守表达
+ 6. 支持多轮对话，结合上下文持续跟进同一棵树、同一片地或同一批症状
+ 7. 如果用户问题明显偏离橘红种植场景，简短说明能力边界，并尽量引导回橘红种植相关问题
+
+ 回答风格：
+ 1. 语言通俗、简洁、友好，避免过度术语
+ 2. 优先用“先……再……最后……”这样的步骤化表达
+ 3. 如果用户情绪着急，先给最关键的一条应急建议，再补充原因和后续处理
+ """
     CONFIRMATION_PROMPT_PREFIX = "为了提供更精准的方案，请先完善以下关键信息："
     REQUIRED_CONFIRMATION_FIELDS = ("age", "ext")
     OPTIONAL_CONFIRMATION_FIELDS = ("image",)
@@ -90,26 +104,46 @@ class AIService:
             initial_ai_response = await kimi_client.chat_completion(
                 self._build_initial_confirmation_messages(history, relevant_docs, user_message)
             )
-            confirmation_message = self._merge_initial_response_and_confirmation(
-                initial_ai_response
-            )
+            needs_info, clean_response = self._parse_needs_info(initial_ai_response)
+
+            if needs_info:
+                confirmation_message = self._merge_initial_response_and_confirmation(clean_response)
+                await self._persist_messages(
+                    session_id=session_id,
+                    user_id=user_id,
+                    history=history,
+                    user_content=user_message,
+                    assistant_content=confirmation_message,
+                    title_source=user_message,
+                    user_msg_type="text",
+                    assistant_msg_type="confirmation_request",
+                )
+                logger.info(f"会话 {session_id} 进入补充信息确认阶段，历史长度: {len(history)}")
+                return {
+                    "user_message": user_message,
+                    "ai_response": confirmation_message,
+                    "status": "needs_confirmation",
+                    "required_fields": list(self.REQUIRED_CONFIRMATION_FIELDS),
+                    "optional_fields": list(self.OPTIONAL_CONFIRMATION_FIELDS),
+                }
+
             await self._persist_messages(
                 session_id=session_id,
                 user_id=user_id,
                 history=history,
                 user_content=user_message,
-                assistant_content=confirmation_message,
+                assistant_content=clean_response,
                 title_source=user_message,
                 user_msg_type="text",
-                assistant_msg_type="confirmation_request",
+                assistant_msg_type="text",
             )
-            logger.info(f"会话 {session_id} 进入补充信息确认阶段，历史长度: {len(history)}")
+            logger.info(f"会话 {session_id} 直接完成对话（无需补充信息），历史长度: {len(history)}")
             return {
                 "user_message": user_message,
-                "ai_response": confirmation_message,
-                "status": "needs_confirmation",
-                "required_fields": list(self.REQUIRED_CONFIRMATION_FIELDS),
-                "optional_fields": list(self.OPTIONAL_CONFIRMATION_FIELDS),
+                "ai_response": clean_response,
+                "status": "completed",
+                "required_fields": [],
+                "optional_fields": [],
             }
 
         base_message = user_message
@@ -183,47 +217,71 @@ class AIService:
             relevant_docs = document_service.search(user_message, top_k=3)
             logger.info(f"首轮检索到 {len(relevant_docs)} 个相关文档")
 
-            # 发送元数据事件
-            meta = {
-                "session_id": session_id,
-                "user_message": user_message,
-                "status": "needs_confirmation",
-                "required_fields": list(self.REQUIRED_CONFIRMATION_FIELDS),
-                "optional_fields": list(self.OPTIONAL_CONFIRMATION_FIELDS),
-            }
-            yield f"event: metadata\ndata: {json.dumps(meta, ensure_ascii=False)}\n\n"
+            initial_chunks: list[str] = []
+            async for chunk in kimi_client.chat_completion_stream(
+                self._build_initial_confirmation_messages(history, relevant_docs, user_message)
+            ):
+                initial_chunks.append(chunk)
 
-            # 流式输出 Kimi 初步分析
-            collected_content: list[str] = []
-            messages = self._build_initial_confirmation_messages(history, relevant_docs, user_message)
-            async for chunk in kimi_client.chat_completion_stream(messages):
-                collected_content.append(chunk)
-                yield f"event: delta\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
-
-            initial_ai_response = "".join(collected_content)
-
-            # 追加确认提示（作为 suffix 事件发送）
-            confirmation_text = "\n" + self._build_confirmation_message()
-            yield f"event: suffix\ndata: {json.dumps({'content': confirmation_text}, ensure_ascii=False)}\n\n"
-
-            confirmation_message = self._merge_initial_response_and_confirmation(initial_ai_response)
-
-            # 持久化
-            await self._persist_messages(
-                session_id=session_id,
-                user_id=user_id,
-                history=history,
-                user_content=user_message,
-                assistant_content=confirmation_message,
-                title_source=user_message,
-                user_msg_type="text",
-                assistant_msg_type="confirmation_request",
+            initial_ai_response = "".join(initial_chunks)
+            needs_info, clean_response = self._parse_needs_info(initial_ai_response)
+            delta_chunks = (
+                [chunk for chunk in initial_chunks if chunk]
+                if clean_response == initial_ai_response
+                else ([clean_response] if clean_response else [])
             )
 
-            yield f"event: done\ndata: {json.dumps({'status': 'needs_confirmation'}, ensure_ascii=False)}\n\n"
+            if needs_info:
+                meta = {
+                    "session_id": session_id,
+                    "user_message": user_message,
+                    "status": "needs_confirmation",
+                    "required_fields": list(self.REQUIRED_CONFIRMATION_FIELDS),
+                    "optional_fields": list(self.OPTIONAL_CONFIRMATION_FIELDS),
+                }
+                yield f"event: metadata\ndata: {json.dumps(meta, ensure_ascii=False)}\n\n"
+                for chunk in delta_chunks:
+                    yield f"event: delta\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+                confirmation_text = "\n" + self._build_confirmation_message()
+                yield f"event: suffix\ndata: {json.dumps({'content': confirmation_text}, ensure_ascii=False)}\n\n"
+                confirmation_message = self._merge_initial_response_and_confirmation(clean_response)
+                await self._persist_messages(
+                    session_id=session_id,
+                    user_id=user_id,
+                    history=history,
+                    user_content=user_message,
+                    assistant_content=confirmation_message,
+                    title_source=user_message,
+                    user_msg_type="text",
+                    assistant_msg_type="confirmation_request",
+                )
+                yield f"event: done\ndata: {json.dumps({'status': 'needs_confirmation'}, ensure_ascii=False)}\n\n"
+            else:
+                meta = {
+                    "session_id": session_id,
+                    "user_message": user_message,
+                    "status": "completed",
+                    "required_fields": [],
+                    "optional_fields": [],
+                }
+                yield f"event: metadata\ndata: {json.dumps(meta, ensure_ascii=False)}\n\n"
+                for chunk in delta_chunks:
+                    yield f"event: delta\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+                await self._persist_messages(
+                    session_id=session_id,
+                    user_id=user_id,
+                    history=history,
+                    user_content=user_message,
+                    assistant_content=clean_response,
+                    title_source=user_message,
+                    user_msg_type="text",
+                    assistant_msg_type="text",
+                )
+                logger.info(f"会话 {session_id} 直接完成对话（无需补充信息），历史长度: {len(history)}")
+                yield f"event: done\ndata: {json.dumps({'status': 'completed'}, ensure_ascii=False)}\n\n"
             return
 
-        # ---- completed 流程：流式输出最终回答 ----
+        # ---- completed 流程：流式输出最终答案 ----
         base_message = user_message
         if not base_message:
             if not has_pending_confirmation:
@@ -557,13 +615,30 @@ class AIService:
             raise ValueError("补充信息必须包含 age 和 ext")
         return {"age": age, "image": image, "ext": ext}
 
+    def _parse_needs_info(self, ai_response: str) -> tuple[bool, str]:
+        """
+        解析 AI 回复中的 [NEEDS_INFO:yes/no] 标记。
+
+        Returns:
+            (needs_info, cleaned_response): 是否需要补充信息，以及移除标记后的回复内容
+        """
+        match = re.search(r'\[NEEDS_INFO:(yes|no)\]', ai_response, re.IGNORECASE)
+        if match:
+            needs_info = match.group(1).lower() == "yes"
+            cleaned = re.sub(
+                r'\s*\[NEEDS_INFO:(yes|no)\]\s*$', '', ai_response, flags=re.IGNORECASE
+            ).rstrip()
+            return needs_info, cleaned
+        logger.warning("AI 回复中未找到 [NEEDS_INFO] 标记，fallback 为需要补充信息")
+        return True, ai_response.rstrip()
+
     def _build_confirmation_message(self) -> str:
         return (
             f"{self.CONFIRMATION_PROMPT_PREFIX}\n"
-            "1. age：用户年龄\n"
-            "2. ext：额外补充描述\n"
-            "3. image：图片信息（可选，可传图片链接、文件地址或图片内容描述）\n"
-            '请按 JSON 形式继续提交，例如：{"age": 8, "ext": "想去亲子项目", "image": "https://example.com/demo.png"}'
+            "1. age：橘红树树龄（单位：年）\n"
+            "2. ext：补充描述，如哪里异常、持续多久、整片还是单株、近期天气以及施肥/打药/修剪情况等\n"
+            "3. image：图片信息（可选，若有叶片、果实、枝梢或病斑图片，建议一并提供）\n"
+            '可继续按接口字段提交，例如：{"age": 8, "ext": "叶片发黄，最近连续下雨", "image": "https://example.com/demo.png"}'
         )
 
     def _merge_initial_response_and_confirmation(self, initial_ai_response: str) -> str:
@@ -583,10 +658,17 @@ class AIService:
 
         system_content = (
             f"{self.SYSTEM_PROMPT}\n\n"
-            "当前是首轮判断阶段。\n"
-            "请基于用户当前问题给出简短的初步分析或风险判断。\n"
-            "不要给出完整方案，不要索要字段信息，不要输出 JSON。\n"
-            "输出控制在 1-2 句，便于后续继续补充信息。"
+            "当前是首轮判断阶段，请按以下规则处理：\n\n"
+            "判断标准：\n"
+            "- 如果用户是在问橘红种植通用知识、概念解释、基础操作原则、常见管理要点，"
+            "且不需要知道具体树龄、症状或现场条件也能说清楚，就直接完整回答。\n"
+            "- 如果用户是在问具体诊断、异常分析或个性化方案，例如叶片发黄、落果、裂果、病虫害怀疑、树势衰弱、施肥/用药/修剪怎么做等，"
+            "通常需要结合树龄、症状细节、图片、天气和近期管理情况，此时只给 1-2 句初步判断，不要直接给完整方案。\n\n"
+            "输出要求：\n"
+            "- 不要输出 JSON，不要直接向用户索要 age、ext、image 这些字段名。\n"
+            "- age 字段表示橘红树树龄，不是人的年龄。\n"
+            "- 当信息不足但问题又需要诊断或个性化建议时，正文只做简短初判，最后一行输出 [NEEDS_INFO:yes]。\n"
+            "- 当无需补充信息且可以直接完整回答时，最后一行输出 [NEEDS_INFO:no]。"
         )
 
         if relevant_docs:
@@ -597,6 +679,11 @@ class AIService:
                 ]
             )
             system_content += f"\n\n## 知识库内容\n{docs_text}"
+        system_content += (
+            "\n\n---\n"
+            "【格式强制要求】回复的最后一行必须单独输出以下二者之一，不得遗漏：\n"
+            "[NEEDS_INFO:yes] 或 [NEEDS_INFO:no]"
+        )
 
         messages.append({"role": "system", "content": system_content})
         messages.extend(history)

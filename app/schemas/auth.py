@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field
 
+from app.models.user import UserRole
+
 
 class WxLoginRequest(BaseModel):
     code: str = Field(..., description="wx.login 返回的临时登录凭证")
@@ -13,3 +15,4 @@ class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
     is_new_user: bool = Field(description="是否为新注册用户")
+    role: UserRole = Field(description="用户角色：farmer / tourist / admin")

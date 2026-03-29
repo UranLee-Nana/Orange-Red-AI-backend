@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import BusinessError
 from app.core.security import create_access_token, decrypt_wx_data
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.repositories.user import UserRepository
 from app.schemas.auth import TokenOut
 
@@ -67,6 +67,7 @@ class AuthService:
                 wx_session_key=session_key,
                 nickname=nickname,
                 avatar_url=avatar_url,
+                role=UserRole.TOURIST,
             )
             user = await self.repo.create(user)
             is_new_user = True
@@ -83,7 +84,7 @@ class AuthService:
 
         # 5. 生成 JWT token
         token = create_access_token(subject=str(user.id))
-        return TokenOut(access_token=token, is_new_user=is_new_user)
+        return TokenOut(access_token=token, is_new_user=is_new_user, role=user.role)
 
     async def _code2session(self, code: str) -> dict:
         """调用微信 code2session 接口获取用户信息。

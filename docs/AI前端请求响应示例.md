@@ -6,10 +6,10 @@
 
 - **1. 创建会话**
 - **2. 首轮发送用户问题**
-- **3. 后端返回**
-  - 大模型的**初步判断**
-  - 以及**补充信息要求**
-- **4. 前端收集补充信息**
+- **3. 后端返回（两种情况）**
+  - **`status: completed`**：纯知识查询，AI 直接给出完整回答，流程结束
+  - **`status: needs_confirmation`**：需要个性化建议，AI 给出简短分析并要求补充信息
+- **4. （仅 needs_confirmation）前端收集补充信息**
 - **5. 再次调用同一个 `/chat` 接口**
 - **6. 后端返回最终答案**
 
@@ -56,7 +56,7 @@ Content-Type: application/json
 {
   "session_id": "550e8400-e29b-41d4-a716-446655440000",
   "user_message": "橘小智，我这批果裂得厉害，还有些果没熟就掉了，是不是得病了？",
-  "ai_response": "检测到您的树木可能存在裂口问题。为了提供更精准的方案，请先完善以下关键信息：\n1. age：用户年龄\n2. ext：额外补充描述\n3. image：图片信息（可选，可传图片链接、文件地址或图片内容描述）\n请按 JSON 形式继续提交，例如：{\"age\": 8, \"ext\": \"想去亲子项目\", \"image\": \"https://example.com/demo.png\"}",
+  "ai_response": "检测到您的树木可能存在裂果问题，需要了解更多信息才能给出准确方案。",
   "status": "needs_confirmation",
   "required_fields": ["age", "ext"],
   "optional_fields": ["image"]
@@ -70,6 +70,27 @@ Content-Type: application/json
   - 根据 `required_fields` 渲染必填项
   - 根据 `optional_fields` 渲染可选项
   - 引导用户继续补充信息
+- **如果 `status === "completed"`**
+  - 直接展示 `ai_response`，无需补充表单，流程结束
+
+---
+
+# 2.1 首轮直接完成（知识查询场景）
+
+当用户提问属于纯知识性查询时，AI 直接给出完整回答，**不需要补充信息**。
+
+## 响应示例
+
+```json
+{
+  "session_id": "550e8400-e29b-41d4-a716-446655440000",
+  "user_message": "告诉我化橘红的药用功效",
+  "ai_response": "化橘红味苦、辛，性温，归肺、脾经。主要功效：\n1. 理气宽中：用于脘腹胀满、嗳气恶心\n2. 燥湿化痰：适合寒咳白痰、慢性支气管炎\n3. 消食解腻：食积酒积、饭后消化不良\n...",
+  "status": "completed",
+  "required_fields": [],
+  "optional_fields": []
+}
+```
 
 ---
 
@@ -96,7 +117,7 @@ Content-Type: application/json
 ```json
 {
   "session_id": "550e8400-e29b-41d4-a716-446655440000",
-  "user_message": "age: 5\nimage: https://example.com/orange-tree-001.jpg\next: 最近昼夜温差比较大，这两周雨水也多，果树在山坡地，裂果比例接近三成",
+  "user_message": "age: 5\nimage: https://example.com/orange-tree-001.jpg\next: 最近昼夜温差大，这两周雨水也多，果树在山坡地，裂果比例接近三成",
   "ai_response": "根据你补充的信息，裂果更可能与近期降雨波动、昼夜温差和树体抗性有关，不一定是单一病害导致。建议你优先检查水分管理、钙硼营养补充情况，并排查是否存在病斑、流胶或虫害伤口。如果你愿意，我还可以继续给你细化成“排查步骤 + 防治方案 + 用药建议”。",
   "status": "completed",
   "required_fields": [],
@@ -285,20 +306,14 @@ Content-Type: application/json
 | `done` | 流结束 | `{"status": "needs_confirmation" \| "completed"}` |
 | `error` | 错误 | `{"error": "错误信息"}` |
 
-## 首轮对话（流式）响应示例
+## 首轮对话（流式）响应示例 — needs_confirmation
 
 ```text
 event: metadata
 data: {"session_id":"550e8400-...","user_message":"橘小智，我这批果裂得厉害","status":"needs_confirmation","required_fields":["age","ext"],"optional_fields":["image"]}
 
 event: delta
-data: {"content":"检测到"}
-
-event: delta
-data: {"content":"您的树木"}
-
-event: delta
-data: {"content":"可能存在裂口问题。"}
+data: {"content":"检测到您的树木可能存在裂果问题，需要了解更多信息才能给出准确方案。"}
 
 event: suffix
 data: {"content":"\n为了提供更精准的方案，请先完善以下关键信息：\n1. age：用户年龄\n2. ext：额外补充描述\n3. image：图片信息（可选）\n请按 JSON 形式继续提交"}
@@ -306,6 +321,21 @@ data: {"content":"\n为了提供更精准的方案，请先完善以下关键信
 event: done
 data: {"status":"needs_confirmation"}
 ```
+
+## 首轮对话（流式）响应示例 — completed（知识查询直接完成）
+
+```text
+event: metadata
+data: {"session_id":"550e8400-...","user_message":"告诉我化橘红的药用功效","status":"completed","required_fields":[],"optional_fields":[]}
+
+event: delta
+data: {"content":"化橘红味苦、辛，性温，归肺、脾经。主要功效：\n1. 理气宽中\n2. 燥湿化痰\n3. 消食解腻..."}
+
+event: done
+data: {"status":"completed"}
+```
+
+> **注意**：首轮 `delta` 为一次性整块推送（非逐字流式），因为后端需要完整生成后才能判断是否需要补充信息。仅二轮（completed 流程）才有逐字流式效果。
 
 ## 二轮补充信息（流式）响应示例
 

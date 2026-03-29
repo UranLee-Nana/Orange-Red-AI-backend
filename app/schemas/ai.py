@@ -15,9 +15,9 @@ class ChatRequest(BaseModel):
     """发送消息请求"""
 
     message: str | None = Field(None, min_length=1, max_length=2000, description="用户消息")
-    age: int | str | None = Field(None, description="用户年龄")
+    age: int | str | None = Field(None, description="橘红树树龄")
     image: str | None = Field(None, max_length=4000, description="图片信息")
-    ext: str | None = Field(None, min_length=1, max_length=2000, description="额外补充描述")
+    ext: str | None = Field(None, min_length=1, max_length=2000, description="额外补充描述，如症状、地块情况、近期管理情况等")
 
     @model_validator(mode="after")
     def validate_request(self) -> "ChatRequest":
@@ -32,7 +32,7 @@ class ChatRequest(BaseModel):
             raise ValueError("message 和补充信息不能同时为空")
 
         if has_additional_info and (self.age is None or self.ext is None):
-            raise ValueError("补充信息必须包含 age 和 ext")
+            raise ValueError("补充信息必须包含 age（橘红树树龄）和 ext（补充描述）")
 
         return self
 
