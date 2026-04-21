@@ -150,7 +150,7 @@ async def chat(
     "/sessions/{session_id}/chat/stream",
     summary="发送消息（流式）",
     description="向指定会话发送消息，AI 通过 SSE 流式返回回复。"
-    "事件类型：metadata（元数据）、delta（内容片段）、suffix（确认提示后缀）、done（完成）、error（错误）",
+    "事件类型：metadata（元数据）、delta（内容片段）、done（完成）、error（错误）",
 )
 async def chat_stream(
     session_id: str,

@@ -1,7 +1,7 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.user import User
+from app.models.user import User, UserRole
 
 
 class UserRepository:
@@ -34,3 +34,23 @@ class UserRepository:
         await self.db.commit()
         await self.db.refresh(user)
         return user
+
+    async def list_users(
+        self,
+        page: int = 1,
+        page_size: int = 20,
+        role: UserRole | None = None,
+    ) -> tuple[list[User], int]:
+        base_stmt = select(User)
+        if role is not None:
+            base_stmt = base_stmt.where(User.role == role)
+
+        count_stmt = select(func.count()).select_from(base_stmt.subquery())
+        total: int = (await self.db.execute(count_stmt)).scalar_one()
+
+        offset = (page - 1) * page_size
+        rows_stmt = base_stmt.order_by(User.id.desc()).offset(offset).limit(page_size)
+        result = await self.db.execute(rows_stmt)
+        users = list(result.scalars().all())
+
+        return users, total

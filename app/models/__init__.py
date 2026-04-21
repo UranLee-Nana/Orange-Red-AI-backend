@@ -8,6 +8,7 @@ from app.models.exhibition import Exhibition, ExhibitionLike, ExhibitionFavorite
 from app.models.recipe import Recipe, RecipeLike, RecipeFavorite
 from app.models.ai_session import AISession, AIMessage
 from app.models.zone import Zone, ZoneTodo
+from app.models.adopt import AdoptTree, AdoptOrder, AdoptTimelineEvent, AdoptMessage, AdoptGridSnapshot
 
 __all__ = [
     "Base",
@@ -31,4 +32,9 @@ __all__ = [
     "AIMessage",
     "Zone",
     "ZoneTodo",
+    "AdoptTree",
+    "AdoptOrder",
+    "AdoptTimelineEvent",
+    "AdoptMessage",
+    "AdoptGridSnapshot",
 ]

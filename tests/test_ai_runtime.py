@@ -61,6 +61,7 @@ async def test_chat_roundtrip_persists_to_mysql_and_redis(
     assert [message.role for message in messages] == ["user", "assistant", "user", "assistant"]
     assert messages[0].content == "智慧游园路线怎么安排"
     assert messages[1].content.startswith("这是首轮判断。")
+    assert messages[1].msg_type == "confirmation_request"
     assert messages[2].content == "age: 8\nimage: https://example.com/demo.png\next: 想看亲子项目"
     assert messages[3].content == "这是最终答复。"
 
@@ -68,10 +69,12 @@ async def test_chat_roundtrip_persists_to_mysql_and_redis(
     assert redis_history is not None
     history = json.loads(redis_history)
     assert len(history) == 4
-    assert history[0] == {"role": "user", "content": "智慧游园路线怎么安排"}
+    assert history[0] == {"role": "user", "content": "智慧游园路线怎么安排", "msg_type": "text"}
+    assert history[1]["msg_type"] == "confirmation_request"
     assert history[2] == {
         "role": "user",
         "content": "age: 8\nimage: https://example.com/demo.png\next: 想看亲子项目",
+        "msg_type": "confirmation_reply",
     }
 
     redis_meta = await redis_client.hgetall(f"ai:session:{session_id}:meta")

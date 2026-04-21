@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
+import uvicorn
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -53,3 +55,16 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
+
+def main() -> None:
+    uvicorn.run(
+        "app.main:app",
+        host=settings.SERVER_HOST,
+        port=settings.SERVER_PORT,
+        reload=settings.DEBUG,
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <title>批量图片转 200x200</title>
+  <style>
+    body {
+      font-family: Arial;
+      padding: 20px;
+    }
+    #preview {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 20px;
+    }
+    canvas {
+      border: 1px solid #ccc;
+    }
+  </style>
+</head>
+<body>
+  <h2>批量图片转 200x200</h2>
+
+  <input type="file" id="upload" multiple accept="image/*" />
+  <button id="downloadAll">下载全部</button>
+
+  <div id="preview"></div>
+
+  <script>
+    /** @type {HTMLInputElement} */
+    const uploadInput = document.getElementById('upload');
+    /** @type {HTMLDivElement} */
+    const preview = document.getElementById('preview');
+    /** @type {HTMLButtonElement} */
+    const downloadBtn = document.getElementById('downloadAll');
+
+    /** 存储处理后的图片 */
+    const processedImages = [];
+
+    uploadInput.addEventListener('change', (event) => {
+      const files = event.target.files;
+      preview.innerHTML = '';
+      processedImages.length = 0;
+
+      for (const file of files) {
+        const reader = new FileReader();
+
+        reader.onload = (e) => {
+          const img = new Image();
+          img.src = e.target.result;
+
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+
+            canvas.width = 200;
+            canvas.height = 200;
+
+            // ===== 核心逻辑：居中裁剪 + 缩放 =====
+            const size = Math.min(img.width, img.height);
+
+            const sx = (img.width - size) / 2;
+            const sy = (img.height - size) / 2;
+
+            ctx.drawImage(
+              img,
+              sx, sy, size, size,   // 裁剪区域
+              0, 0, 200, 200       // 输出尺寸
+            );
+
+            preview.appendChild(canvas);
+
+            // 转成 blob 存起来
+            canvas.toBlob((blob) => {
+              processedImages.push({
+                blob,
+                name: file.name
+              });
+            }, 'image/png');
+          };
+        };
+
+        reader.readAsDataURL(file);
+      }
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      processedImages.forEach((item, index) => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(item.blob);
+        link.download = `resized_${index}.png`;
+        link.click();
+      });
+    });
+  </script>
+</body>
+</html>

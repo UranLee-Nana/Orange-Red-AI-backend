@@ -7,6 +7,9 @@ class Settings(BaseSettings):
     APP_NAME: str = "orange-red-bot"
     SECRET_KEY: str = "change-me-in-production"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    SERVER_HOST: str = "0.0.0.0"
+    SERVER_PORT: int = 8000
+    PUBLIC_BASE_URL: str = "http://127.0.0.1:8000"
 
     DATABASE_URL: str = "mysql+aiomysql://root:root@localhost:3306/orange_red_bot"
     REDIS_URL: str = "redis://localhost:6379/0"
@@ -27,6 +30,18 @@ class Settings(BaseSettings):
     DOCS_DIR: str = "docs/knowledge_base"
     AI_CONVERSATION_HISTORY_LIMIT: int = 5  # 保留最近 5 轮对话
     AI_CONVERSATION_TTL: int = 3600  # Redis 会话过期时间（秒）
+
+    NLS_ACCESS_KEY_ID: str = ""
+    NLS_ACCESS_KEY_SECRET: str = ""
+    NLS_APP_KEY: str = ""
+    NLS_URL: str = "wss://nls-gateway-cn-shanghai.aliyuncs.com/ws/v1"
+    NLS_REGION_ID: str = "cn-shanghai"
+    NLS_META_DOMAIN: str = "nls-meta.cn-shanghai.aliyuncs.com"
+    NLS_AUDIO_FORMAT: str = "pcm"
+    NLS_SAMPLE_RATE: int = 16000
+    NLS_ENABLE_INTERMEDIATE_RESULT: bool = True
+    NLS_ENABLE_PUNCTUATION_PREDICTION: bool = True
+    NLS_ENABLE_INVERSE_TEXT_NORMALIZATION: bool = True
 
     # 阿里云 OSS 配置
     OSS_ACCESS_KEY_ID: str = ""

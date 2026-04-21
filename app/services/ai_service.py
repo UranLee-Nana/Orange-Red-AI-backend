@@ -12,6 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.repositories.ai_session import AISessionRepository
+from app.services.ai_intent import (
+    AGRICULTURE_KEYWORDS,
+    IntentDecision,
+    classify_intent_by_rules,
+    contains_any,
+    merge_intent_decisions,
+    normalize_text,
+    parse_intent_response,
+)
 from app.services.document_service import document_service
 from app.utils.kimi_client import kimi_client
 
@@ -99,15 +108,20 @@ class AIService:
             if not user_message:
                 raise ValueError("message 不能为空")
 
+            intent_decision = await self._classify_first_turn_intent(history, user_message)
             relevant_docs = document_service.search(user_message, top_k=3)
             logger.info(f"首轮检索到 {len(relevant_docs)} 个相关文档")
-            initial_ai_response = await kimi_client.chat_completion(
-                self._build_initial_confirmation_messages(history, relevant_docs, user_message)
-            )
-            needs_info, clean_response = self._parse_needs_info(initial_ai_response)
 
-            if needs_info:
-                confirmation_message = self._merge_initial_response_and_confirmation(clean_response)
+            if intent_decision.needs_confirmation:
+                initial_ai_response = await kimi_client.chat_completion(
+                    self._build_confirmation_response_messages(
+                        history=history,
+                        relevant_docs=relevant_docs,
+                        user_message=user_message,
+                        intent_decision=intent_decision,
+                    )
+                )
+                confirmation_message = self._merge_initial_response_and_confirmation(initial_ai_response)
                 await self._persist_messages(
                     session_id=session_id,
                     user_id=user_id,
@@ -123,16 +137,19 @@ class AIService:
                     "user_message": user_message,
                     "ai_response": confirmation_message,
                     "status": "needs_confirmation",
-                    "required_fields": list(self.REQUIRED_CONFIRMATION_FIELDS),
-                    "optional_fields": list(self.OPTIONAL_CONFIRMATION_FIELDS),
+                    "required_fields": intent_decision.required_fields,
+                    "optional_fields": intent_decision.optional_fields,
                 }
 
+            ai_response = await kimi_client.chat_completion(
+                self._build_messages(history, relevant_docs, user_message)
+            )
             await self._persist_messages(
                 session_id=session_id,
                 user_id=user_id,
                 history=history,
                 user_content=user_message,
-                assistant_content=clean_response,
+                assistant_content=ai_response,
                 title_source=user_message,
                 user_msg_type="text",
                 assistant_msg_type="text",
@@ -140,7 +157,7 @@ class AIService:
             logger.info(f"会话 {session_id} 直接完成对话（无需补充信息），历史长度: {len(history)}")
             return {
                 "user_message": user_message,
-                "ai_response": clean_response,
+                "ai_response": ai_response,
                 "status": "completed",
                 "required_fields": [],
                 "optional_fields": [],
@@ -203,48 +220,43 @@ class AIService:
         处理用户消息（流式版本，通过 SSE 逐块返回）
 
         Yields:
-            SSE 格式的事件字符串，包含 event: metadata / delta / suffix / done / error
+            SSE 格式的事件字符串，包含 event: metadata / delta / done / error
         """
         history = await self._load_history(session_id)
         has_pending_confirmation = self._has_pending_confirmation(history)
         additional_info = self._normalize_additional_info(age, image, ext)
 
         if additional_info is None or (user_message is not None and not has_pending_confirmation):
-            # ---- needs_confirmation 流程：流式输出初步分析 + 追加确认字段 ----
             if not user_message:
                 raise ValueError("message 不能为空")
 
+            intent_decision = await self._classify_first_turn_intent(history, user_message)
             relevant_docs = document_service.search(user_message, top_k=3)
             logger.info(f"首轮检索到 {len(relevant_docs)} 个相关文档")
 
-            initial_chunks: list[str] = []
-            async for chunk in kimi_client.chat_completion_stream(
-                self._build_initial_confirmation_messages(history, relevant_docs, user_message)
-            ):
-                initial_chunks.append(chunk)
-
-            initial_ai_response = "".join(initial_chunks)
-            needs_info, clean_response = self._parse_needs_info(initial_ai_response)
-            delta_chunks = (
-                [chunk for chunk in initial_chunks if chunk]
-                if clean_response == initial_ai_response
-                else ([clean_response] if clean_response else [])
-            )
-
-            if needs_info:
+            if intent_decision.needs_confirmation:
                 meta = {
                     "session_id": session_id,
                     "user_message": user_message,
                     "status": "needs_confirmation",
-                    "required_fields": list(self.REQUIRED_CONFIRMATION_FIELDS),
-                    "optional_fields": list(self.OPTIONAL_CONFIRMATION_FIELDS),
+                    "required_fields": intent_decision.required_fields,
+                    "optional_fields": intent_decision.optional_fields,
                 }
                 yield f"event: metadata\ndata: {json.dumps(meta, ensure_ascii=False)}\n\n"
-                for chunk in delta_chunks:
+                collected_initial_response: list[str] = []
+                async for chunk in kimi_client.chat_completion_stream(
+                    self._build_confirmation_response_messages(
+                        history=history,
+                        relevant_docs=relevant_docs,
+                        user_message=user_message,
+                        intent_decision=intent_decision,
+                    )
+                ):
+                    collected_initial_response.append(chunk)
                     yield f"event: delta\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
-                confirmation_text = "\n" + self._build_confirmation_message()
-                yield f"event: suffix\ndata: {json.dumps({'content': confirmation_text}, ensure_ascii=False)}\n\n"
-                confirmation_message = self._merge_initial_response_and_confirmation(clean_response)
+                confirmation_message = self._merge_initial_response_and_confirmation(
+                    "".join(collected_initial_response)
+                )
                 await self._persist_messages(
                     session_id=session_id,
                     user_id=user_id,
@@ -265,14 +277,18 @@ class AIService:
                     "optional_fields": [],
                 }
                 yield f"event: metadata\ndata: {json.dumps(meta, ensure_ascii=False)}\n\n"
-                for chunk in delta_chunks:
+                collected_content: list[str] = []
+                messages = self._build_messages(history, relevant_docs, user_message)
+                async for chunk in kimi_client.chat_completion_stream(messages):
+                    collected_content.append(chunk)
                     yield f"event: delta\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+                ai_response = "".join(collected_content)
                 await self._persist_messages(
                     session_id=session_id,
                     user_id=user_id,
                     history=history,
                     user_content=user_message,
-                    assistant_content=clean_response,
+                    assistant_content=ai_response,
                     title_source=user_message,
                     user_msg_type="text",
                     assistant_msg_type="text",
@@ -429,7 +445,7 @@ class AIService:
 
     # ==================== Redis 操作 ====================
 
-    async def _load_history(self, session_id: str) -> list[dict[str, str]]:
+    async def _load_history(self, session_id: str) -> list[dict[str, Any]]:
         """加载对话历史（优先 Redis，降级 MySQL）"""
         # 1. 尝试从 Redis 加载
         history = await self._load_history_from_redis(session_id)
@@ -440,7 +456,10 @@ class AIService:
         if self.db:
             repo = AISessionRepository(self.db)
             messages = await repo.get_session_messages(session_id)
-            history = [{"role": msg.role, "content": msg.content} for msg in messages]
+            history = [
+                {"role": msg.role, "content": msg.content, "msg_type": msg.msg_type or "text"}
+                for msg in messages
+            ]
 
             # 回写到 Redis
             if history:
@@ -450,16 +469,25 @@ class AIService:
 
         return []
 
-    async def _load_history_from_redis(self, session_id: str) -> list[dict[str, str]]:
+    async def _load_history_from_redis(self, session_id: str) -> list[dict[str, Any]]:
         """从 Redis 加载对话历史"""
         key = f"ai:session:{session_id}"
         data = await self.redis.get(key)
         if data:
-            return json.loads(data)
+            raw_history = json.loads(data)
+            return [
+                {
+                    "role": message["role"],
+                    "content": message["content"],
+                    "msg_type": message.get("msg_type", "text"),
+                }
+                for message in raw_history
+                if isinstance(message, dict) and "role" in message and "content" in message
+            ]
         return []
 
     async def _save_history_to_redis(
-        self, session_id: str, history: list[dict[str, str]]
+        self, session_id: str, history: list[dict[str, Any]]
     ) -> None:
         """保存对话历史到 Redis"""
         key = f"ai:session:{session_id}"
@@ -579,7 +607,7 @@ class AIService:
 
     def _build_messages(
         self,
-        history: list[dict[str, str]],
+        history: list[dict[str, Any]],
         relevant_docs: list[Any],
         user_message: str,
     ) -> list[dict[str, str]]:
@@ -598,9 +626,104 @@ class AIService:
             system_content += f"\n\n## 知识库内容\n{docs_text}"
 
         messages.append({"role": "system", "content": system_content})
-        messages.extend(history)
+        messages.extend(self._history_for_model(history))
         messages.append({"role": "user", "content": user_message})
 
+        return messages
+
+    def _looks_like_agriculture_question(self, user_message: str) -> bool:
+        return contains_any(normalize_text(user_message), AGRICULTURE_KEYWORDS)
+
+    async def _classify_first_turn_intent(
+        self,
+        history: list[dict[str, str]],
+        user_message: str,
+    ) -> IntentDecision:
+        rule_decision = classify_intent_by_rules(user_message)
+        llm_decision = None
+
+        if self._looks_like_agriculture_question(user_message) and (
+            rule_decision is None or rule_decision.confidence < 0.85
+        ):
+            raw_intent_response = await kimi_client.chat_completion(
+                self._build_intent_classification_messages(history, user_message)
+            )
+            llm_decision = parse_intent_response(raw_intent_response)
+            if llm_decision is None:
+                logger.warning("首轮意图识别未返回有效 JSON，已回退到规则或保守策略")
+
+        final_decision = merge_intent_decisions(user_message, rule_decision, llm_decision)
+        logger.info(
+            "首轮意图识别完成: intent=%s needs_confirmation=%s source=%s confidence=%.2f",
+            final_decision.intent,
+            final_decision.needs_confirmation,
+            final_decision.source,
+            final_decision.confidence,
+        )
+        return final_decision
+
+    def _build_intent_classification_messages(
+        self,
+        history: list[dict[str, Any]],
+        user_message: str,
+    ) -> list[dict[str, str]]:
+        messages = []
+        system_content = (
+            f"{self.SYSTEM_PROMPT}\n\n"
+            "当前任务不是直接回答用户问题，而是做首轮意图识别。\n"
+            "请在以下意图中选择一个：\n"
+            "- general_knowledge：通用知识、概念解释、原因分析、基础原则\n"
+            "- diagnosis：针对当前症状、异常现象、病虫害怀疑的诊断判断\n"
+            "- management：施肥、修剪、灌溉、阶段管理、树势恢复等管理方案\n"
+            "- treatment：用药、防治、补救、具体处置方案\n"
+            "- off_topic：与橘红种植关系很弱，或语义过于模糊\n\n"
+            "判定原则：\n"
+            "- 如果回答明显依赖树龄、症状细节、图片、天气或近期管理情况，则 needs_confirmation=true。\n"
+            "- 涉及具体诊断、用药、防治、补救、剂量、间隔等高风险问题时，优先判定为 needs_confirmation=true。\n"
+            "- 在农户场景里，漏追问比误追问更危险。\n\n"
+            "只允许输出 JSON，不要输出解释文字。\n"
+            "输出格式固定为："
+            '{"intent":"general_knowledge|diagnosis|management|treatment|off_topic","needs_confirmation":true,"reason":"一句话原因","confidence":0.0}'
+        )
+        messages.append({"role": "system", "content": system_content})
+        messages.extend(self._history_for_model(history[-6:]))
+        messages.append({"role": "user", "content": user_message})
+        return messages
+
+    def _build_confirmation_response_messages(
+        self,
+        history: list[dict[str, Any]],
+        relevant_docs: list[Any],
+        user_message: str,
+        intent_decision: IntentDecision,
+    ) -> list[dict[str, str]]:
+        messages = []
+        system_content = (
+            f"{self.SYSTEM_PROMPT}\n\n"
+            "当前任务是生成一段首轮简短回复，用于告知用户：当前问题还需要补充信息后，才能给出更稳妥的建议。\n"
+            f"已识别意图：{intent_decision.intent}\n"
+            f"识别原因：{intent_decision.reason}\n\n"
+            "输出要求：\n"
+            "- 只输出 1-2 句简短初步分析\n"
+            "- 不要输出 JSON\n"
+            "- 不要在正文里列出或解释 age、ext、image 这些字段，补充信息卡会单独展示\n"
+            "- 不要一次性给完整方案\n"
+            "- 语气要贴近农户，通俗、稳妥、可理解\n"
+            "- 可以提示还需要进一步信息，但不要把补充项写成清单或表单"
+        )
+
+        if relevant_docs:
+            docs_text = "\n\n".join(
+                [
+                    f"【文档：{doc.title}】\n{doc.content[:1000]}"
+                    for doc in relevant_docs
+                ]
+            )
+            system_content += f"\n\n## 知识库内容\n{docs_text}"
+
+        messages.append({"role": "system", "content": system_content})
+        messages.extend(self._history_for_model(history))
+        messages.append({"role": "user", "content": user_message})
         return messages
 
     def _normalize_additional_info(
@@ -643,14 +766,13 @@ class AIService:
 
     def _merge_initial_response_and_confirmation(self, initial_ai_response: str) -> str:
         initial_text = initial_ai_response.strip()
-        confirmation_text = self._build_confirmation_message()
-        if not initial_text:
-            return confirmation_text
-        return f"{initial_text}\n{confirmation_text}"
+        if initial_text:
+            return initial_text
+        return "为了给你更准确的建议，我还需要再了解一些情况。"
 
     def _build_initial_confirmation_messages(
         self,
-        history: list[dict[str, str]],
+        history: list[dict[str, Any]],
         relevant_docs: list[Any],
         user_message: str,
     ) -> list[dict[str, str]]:
@@ -686,24 +808,34 @@ class AIService:
         )
 
         messages.append({"role": "system", "content": system_content})
-        messages.extend(history)
+        messages.extend(self._history_for_model(history))
         messages.append({"role": "user", "content": user_message})
         return messages
 
-    def _has_pending_confirmation(self, history: list[dict[str, str]]) -> bool:
+    def _has_pending_confirmation(self, history: list[dict[str, Any]]) -> bool:
         if not history:
             return False
         last_message = history[-1]
         return (
             last_message["role"] == "assistant"
-            and self.CONFIRMATION_PROMPT_PREFIX in last_message["content"]
+            and (
+                last_message.get("msg_type") == "confirmation_request"
+                or self.CONFIRMATION_PROMPT_PREFIX in last_message["content"]
+            )
         )
 
-    def _extract_pending_user_message(self, history: list[dict[str, str]]) -> str:
+    def _extract_pending_user_message(self, history: list[dict[str, Any]]) -> str:
         for message in reversed(history[:-1]):
             if message["role"] == "user":
                 return message["content"]
         raise ValueError("未找到待补充信息对应的原始问题")
+
+    def _history_for_model(self, history: list[dict[str, Any]]) -> list[dict[str, str]]:
+        return [
+            {"role": message["role"], "content": message["content"]}
+            for message in history
+            if "role" in message and "content" in message
+        ]
 
     def _build_search_query(self, original_message: str, ext: str) -> str:
         return f"{original_message}\n{ext}"
@@ -732,7 +864,7 @@ class AIService:
         lines.append(f"ext: {additional_info['ext']}")
         return "\n".join(lines)
 
-    def _trim_history(self, history: list[dict[str, str]]) -> list[dict[str, str]]:
+    def _trim_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         max_messages = self.history_limit * 4
         if len(history) > max_messages:
             return history[-max_messages:]
@@ -742,15 +874,15 @@ class AIService:
         self,
         session_id: str,
         user_id: int,
-        history: list[dict[str, str]],
+        history: list[dict[str, Any]],
         user_content: str,
         assistant_content: str,
         title_source: str,
         user_msg_type: str = "text",
         assistant_msg_type: str = "text",
     ) -> None:
-        history.append({"role": "user", "content": user_content})
-        history.append({"role": "assistant", "content": assistant_content})
+        history.append({"role": "user", "content": user_content, "msg_type": user_msg_type})
+        history.append({"role": "assistant", "content": assistant_content, "msg_type": assistant_msg_type})
         history[:] = self._trim_history(history)
         await self._save_history_to_redis(session_id, history)
 

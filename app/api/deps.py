@@ -52,3 +52,9 @@ async def require_admin(current_user: User = Depends(get_current_user)) -> User:
     if current_user.role != UserRole.ADMIN:
         raise BusinessError(code="ADMIN_REQUIRED", message="需要管理员权限", status_code=403)
     return current_user
+
+
+async def require_farmer(current_user: User = Depends(get_current_user)) -> User:
+    if current_user.role not in (UserRole.FARMER, UserRole.ADMIN):
+        raise BusinessError(code="FARMER_REQUIRED", message="需要农户或管理员权限", status_code=403)
+    return current_user

@@ -147,7 +147,6 @@ async def test_chat_success(mock_chat: AsyncMock, auth_client: AsyncClient, mock
     assert data["required_fields"] == ["age", "ext"]
     assert data["optional_fields"] == ["image"]
     assert data["ai_response"].startswith("检测到当前问题可能与智慧游园功能咨询有关。")
-    assert "为了提供更精准的方案，请先完善以下关键信息：" in data["ai_response"]
     assert mock_chat.call_count == 1
 
     resp = await auth_client.post(
@@ -165,6 +164,34 @@ async def test_chat_success(mock_chat: AsyncMock, auth_client: AsyncClient, mock
     assert data["required_fields"] == []
     assert data["optional_fields"] == []
     assert mock_chat.call_count == 2
+
+
+@pytest.mark.asyncio
+@patch("app.utils.kimi_client.kimi_client.chat_completion")
+async def test_chat_social_message_does_not_need_confirmation(
+    mock_chat: AsyncMock,
+    auth_client: AsyncClient,
+):
+    """测试夸奖类消息不会触发补充信息"""
+    mock_chat.return_value = "谢谢夸奖，有需要随时喊我。"
+
+    resp = await auth_client.post("/api/v1/ai/sessions")
+    session_id = resp.json()["session_id"]
+
+    resp = await auth_client.post(
+        f"/api/v1/ai/sessions/{session_id}/chat",
+        json={"message": "可以可以 你很棒！"},
+    )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["session_id"] == session_id
+    assert data["user_message"] == "可以可以 你很棒！"
+    assert data["ai_response"] == "谢谢夸奖，有需要随时喊我。"
+    assert data["status"] == "completed"
+    assert data["required_fields"] == []
+    assert data["optional_fields"] == []
+    assert mock_chat.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -239,7 +266,7 @@ async def test_chat_multi_turn(mock_chat: AsyncMock, auth_client: AsyncClient, m
     assert data["messages"][0]["content"] == "第一条消息"
     assert data["messages"][1]["role"] == "assistant"
     assert data["messages"][1]["content"].startswith("检测到第一条消息可能需要进一步补充。")
-    assert "为了提供更精准的方案，请先完善以下关键信息：" in data["messages"][1]["content"]
+    assert data["messages"][1]["msg_type"] == "confirmation_request"
     assert data["messages"][2]["role"] == "user"
     assert data["messages"][2]["content"] == "age: 8\next: 第一轮补充描述"
     assert data["messages"][3]["role"] == "assistant"
@@ -335,7 +362,7 @@ async def test_get_history_with_messages(mock_chat: AsyncMock, auth_client: Asyn
     assert data["messages"][0]["content"] == "测试消息"
     assert data["messages"][1]["role"] == "assistant"
     assert data["messages"][1]["content"].startswith("检测到测试消息需要补充信息。")
-    assert "为了提供更精准的方案，请先完善以下关键信息：" in data["messages"][1]["content"]
+    assert data["messages"][1]["msg_type"] == "confirmation_request"
     assert data["messages"][2]["role"] == "user"
     assert data["messages"][2]["content"] == "age: 9\next: 测试补充"
     assert data["messages"][3]["role"] == "assistant"
@@ -442,7 +469,6 @@ async def test_chat_with_knowledge_base(mock_chat: AsyncMock, auth_client: Async
     data = resp.json()
     assert data["status"] == "needs_confirmation"
     assert data["ai_response"].startswith("检测到这是关于智慧游园功能的问题。")
-    assert "为了提供更精准的方案，请先完善以下关键信息：" in data["ai_response"]
 
     resp = await auth_client.post(
         f"/api/v1/ai/sessions/{session_id}/chat",
@@ -537,7 +563,7 @@ async def test_chat_stream_needs_confirmation(
 
     events = parse_sse_events(resp.text)
 
-    # 验证事件顺序：metadata -> delta(s) -> suffix -> done
+    # 验证事件顺序：metadata -> delta(s) -> done
     assert events[0]["event"] == "metadata"
     assert events[0]["data"]["status"] == "needs_confirmation"
     assert events[0]["data"]["session_id"] == session_id
@@ -549,8 +575,7 @@ async def test_chat_stream_needs_confirmation(
     assert delta_events[1]["data"]["content"] == "裂果问题。"
 
     suffix_events = [e for e in events if e["event"] == "suffix"]
-    assert len(suffix_events) == 1
-    assert "为了提供更精准的方案" in suffix_events[0]["data"]["content"]
+    assert len(suffix_events) == 0
 
     done_events = [e for e in events if e["event"] == "done"]
     assert len(done_events) == 1
